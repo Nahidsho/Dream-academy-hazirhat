@@ -1,0 +1,121 @@
+{
+  "platformName": "EduCloud SaaS — Multi-School ERP",
+  "supportPhone": "+91 98640 78312",
+  "supportEmail": "support@educlouderp.in",
+  "Plans": [
+    {
+      "id": "PLN-STARTER",
+      "name": "Starter Plan",
+      "tagline": "Ideal for primary & emerging schools",
+      "monthlyPrice": 999,
+      "yearlyPrice": 9990,
+      "maxStudents": 150,
+      "maxStaff": 15,
+      "features": [
+        "Student Admission & Roll Editor",
+        "Fee Collection & Digital Receipts",
+        "Attendance Register",
+        "Notice Board & Parent Portal"
+      ],
+      "popular": false,
+      "active": true
+    },
+    {
+      "id": "PLN-GROWTH",
+      "name": "Growth Pro",
+      "tagline": "Complete academics, exams & fee analytics",
+      "monthlyPrice": 2499,
+      "yearlyPrice": 24990,
+      "maxStudents": 600,
+      "maxStaff": 50,
+      "features": [
+        "Everything in Starter Plan",
+        "Exams, Admit Cards & Merit Results",
+        "Teacher Live Excel Marks Sync",
+        "PDF Fee Pending Reports & Demand Slips",
+        "Sub-Admin User Control & Permissions"
+      ],
+      "popular": true,
+      "active": true
+    },
+    {
+      "id": "PLN-ENTERPRISE",
+      "name": "Enterprise Cloud",
+      "tagline": "Multi-campus capacity & full financial ledger",
+      "monthlyPrice": 4999,
+      "yearlyPrice": 49990,
+      "maxStudents": 5000,
+      "maxStaff": 300,
+      "features": [
+        "Everything in Growth Pro",
+        "Accounts, Income, Expenses & Staff Payroll",
+        "TC, Bonafide & Character Certificates",
+        "Custom Fee Heads & Unlimited Schedules",
+        "Priority Onboarding & Cloud Backup"
+      ],
+      "popular": false,
+      "active": true
+    }
+  ],
+  "Schools": [
+    {
+      "id": "SCH-001",
+      "code": "dream-academy",
+      "name": "Dream Academy Hazirhat",
+      "address": "Khopati Part-II, Hazirhat, South Salmara Mankachar, Assam – 783128",
+      "phone": "+91 98640 78312",
+      "email": "office@dreamacademyhazirhat.edu.in",
+      "principalName": "M. H. Choudhury",
+      "session": "2026–2027",
+      "udiseCode": "18280304501",
+      "planId": "PLN-ENTERPRISE",
+      "planName": "Enterprise Cloud",
+      "billingCycle": "Yearly",
+      "subscriptionStatus": "Active",
+      "startDate": "2026-12-03",
+      "expiryDate": "2027-12-03",
+      "priceAmount": 49990,
+      "maxStudents": 5000,
+      "maxStaff": 300,
+      "autoRenew": true,
+      "createdAt": "2026-12-03T10:56:08.180Z",
+      "lastActivityAt": "2026-12-03T10:48:24.448Z"
+    }
+  ],
+  "Invoices": [
+    {
+      "id": "INV-8C593E21",
+      "invoiceNo": "1001",
+      "schoolId": "SCH-001",
+      "schoolName": "Dream Academy Hazirhat",
+      "schoolCode": "dream-academy",
+      "planId": "PLN-ENTERPRISE",
+      "planName": "Enterprise Cloud",
+      "billingCycle": "Yearly",
+      "monthsCount": 12,
+      "amount": 49990,
+      "discount": 0,
+      "netAmount": 49990,
+      "paymentMode": "UPI",
+      "transactionRef": "SAAS-INIT-1001",
+      "status": "Paid",
+      "periodStart": "2026-12-03",
+      "periodEnd": "2027-12-03",
+      "createdAt": "2026-12-03T10:56:08.180Z",
+      "paidAt": "2026-12-03T10:56:08.180Z",
+      "notes": "Initial flagship school subscription"
+    }
+  ],
+  "SuperAdmins": [
+    {
+      "id": "USR-SUPER-ADMIN",
+      "username": "superadmin@educlouderp.in",
+      "displayName": "Platform Super Admin",
+      "email": "superadmin@educlouderp.in",
+      "mobile": "",
+      "passwordHash": "",
+      "passwordSalt": "",
+      "active": true
+    }
+  ]
+}

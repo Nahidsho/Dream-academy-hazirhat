@@ -1,0 +1,6 @@
+{
+  "name": "Dream Academy Hazirhat ERP",
+  "description": "Complete School Management ERP for Dream Academy Hazirhat — Admissions, Fee Ledger, Demand Slips, Attendance, Examinations, Staff Payroll, Certificates & Google Apps Script Export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
