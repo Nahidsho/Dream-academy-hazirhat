@@ -225,14 +225,167 @@ export interface FeeCollectionRecord {
   additionalFee?: number;
   balanceSnapshot?: number;
   amountPaid: number;
-  paymentMode: 'Cash' | 'UPI' | 'Bank Transfer' | 'Cheque' | 'DD';
+  paymentMode:
+    | 'Cash'
+    | 'UPI'
+    | 'Razorpay'
+    | 'PhonePe PG'
+    | 'Cashfree'
+    | 'Paytm'
+    | 'Bank Transfer'
+    | 'Cheque'
+    | 'DD';
   paymentDate: string;
   bankName?: string;
   chequeNo?: string;
   chequeDate?: string;
+  gatewayOrderId?: string;
+  gatewayPaymentId?: string;
+  gatewayProvider?: IndianGatewayId;
   receivedBy: string;
   remarks: string;
   createdAt: string;
+}
+
+export type IndianGatewayId =
+  | 'razorpay'
+  | 'phonepe_pg'
+  | 'cashfree'
+  | 'paytm'
+  | 'direct_upi';
+
+export interface RazorpayGatewayConfig {
+  enabled: boolean;
+  mode: 'test' | 'live';
+  keyId: string;
+  keySecret?: string;
+  hasKeySecret?: boolean;
+}
+
+export interface PhonePePgGatewayConfig {
+  enabled: boolean;
+  mode: 'uat' | 'prod';
+  merchantId: string;
+  saltKey?: string;
+  saltIndex?: string;
+  hasSaltKey?: boolean;
+}
+
+export interface CashfreeGatewayConfig {
+  enabled: boolean;
+  mode: 'sandbox' | 'production';
+  appId: string;
+  secretKey?: string;
+  hasSecretKey?: boolean;
+}
+
+export interface PaytmGatewayConfig {
+  enabled: boolean;
+  mode: 'staging' | 'production';
+  merchantId: string;
+  merchantKey?: string;
+  website?: string;
+  hasMerchantKey?: boolean;
+}
+
+export interface DirectUpiGatewayConfig {
+  enabled: boolean;
+  upiId: string;
+  merchantName: string;
+  phonepeNumber?: string;
+}
+
+export interface PaymentGatewaysConfig {
+  enableOnlineFeePayment: boolean;
+  enableEnquiryPayment: boolean;
+  defaultGateway: IndianGatewayId;
+  directUpi: DirectUpiGatewayConfig;
+  razorpay: RazorpayGatewayConfig;
+  phonepePg: PhonePePgGatewayConfig;
+  cashfree: CashfreeGatewayConfig;
+  paytm: PaytmGatewayConfig;
+}
+
+export interface PublicPaymentGatewayInfo {
+  enableOnlineFeePayment: boolean;
+  enableEnquiryPayment: boolean;
+  defaultGateway: IndianGatewayId;
+  directUpi: DirectUpiGatewayConfig;
+  razorpay: {
+    enabled: boolean;
+    mode: 'test' | 'live';
+    keyId: string;
+    hasKeySecret?: boolean;
+  };
+  phonepePg: {
+    enabled: boolean;
+    mode: 'uat' | 'prod';
+    merchantId: string;
+    saltIndex?: string;
+    hasSaltKey?: boolean;
+  };
+  cashfree: {
+    enabled: boolean;
+    mode: 'sandbox' | 'production';
+    appId: string;
+    hasSecretKey?: boolean;
+  };
+  paytm: {
+    enabled: boolean;
+    mode: 'staging' | 'production';
+    merchantId: string;
+    website?: string;
+    hasMerchantKey?: boolean;
+  };
+}
+
+export interface OnlinePaymentOrderRecord {
+  id: string;
+  orderId: string;
+  schoolId: string;
+  purpose: 'fee_payment' | 'admission_enquiry';
+  gateway: IndianGatewayId;
+  amount: number;
+  currency: 'INR';
+  status: 'created' | 'paid' | 'pending_verification' | 'failed';
+  isSandboxSimulation?: boolean;
+  studentId?: string;
+  studentName?: string;
+  admissionNo?: string;
+  enquiryTempId?: string;
+  payerName?: string;
+  payerMobile?: string;
+  gatewayOrderId?: string;
+  gatewayPaymentId?: string;
+  transactionRef?: string;
+  receiptNo?: string;
+  paymentLinkToken?: string;
+  createdByUserId?: string;
+  createdAt: string;
+  verifiedAt?: string;
+}
+
+export interface FeePaymentLinkRecord {
+  id: string;
+  token: string;
+  schoolId: string;
+  studentId: string;
+  studentName: string;
+  admissionNo: string;
+  className: string;
+  parentName?: string;
+  parentMobile: string;
+  amount: number;
+  note?: string;
+  status: 'Active' | 'Paid' | 'Expired';
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string;
+  paidAt?: string;
+  receiptNo?: string;
+  receiptId?: string;
+  gatewayOrderId?: string;
+  gatewayPaymentId?: string;
 }
 
 export interface FeeLedgerEntry {
@@ -435,6 +588,7 @@ export interface SchoolSettings {
   phonepeNumber?: string;
   admissionEnquiryFee?: number;
   enableEnquiryPayment?: boolean;
+  paymentGateways?: PaymentGatewaysConfig;
   email: string;
   principalName: string;
   receiptPrefix: string;
@@ -443,7 +597,50 @@ export interface SchoolSettings {
   absentText?: string;
   largeTitleImage?: string;
   smallTitleImage?: string;
+  appIconImage?: string;
+  whatsappApi?: WhatsAppApiConfig;
   lastSyncAt: string;
+}
+
+export type WhatsAppProviderId =
+  | 'meta_cloud'
+  | 'aisensy'
+  | 'interakt'
+  | 'wati'
+  | 'custom_webhook';
+
+export interface WhatsAppApiConfig {
+  enabled: boolean;
+  provider: WhatsAppProviderId;
+  phoneNumberId?: string;
+  wabaId?: string;
+  accessToken?: string;
+  hasAccessToken?: boolean;
+  apiVersion?: string;
+  senderPhone?: string;
+  webhookUrl?: string;
+  defaultCountryCode?: string;
+  defaultTemplateName?: string;
+  autoSendFeeReceipt?: boolean;
+  autoSendAbsentAlert?: boolean;
+  lastTestedAt?: string;
+  lastTestStatus?: 'success' | 'error';
+  lastTestMessage?: string;
+}
+
+export interface WhatsAppMessageLogRecord {
+  id: string;
+  timestamp: string;
+  recipientName: string;
+  mobile: string;
+  category: 'Fee Receipt' | 'Payment Link' | 'Fee Reminder' | 'Attendance' | 'App Link' | 'Notice' | 'Broadcast' | 'Test';
+  provider: WhatsAppProviderId;
+  messagePreview: string;
+  documentUrl?: string;
+  status: 'Sent' | 'Failed';
+  providerMessageId?: string;
+  errorMessage?: string;
+  sentBy: string;
 }
 
 export interface UserAccount {
@@ -537,6 +734,9 @@ export interface ErpDatabase {
   Notices: NoticeRecord[];
   Certificates: CertificateRecord[];
   AdmissionEnquiries?: AdmissionEnquiryRecord[];
+  OnlinePaymentOrders?: OnlinePaymentOrderRecord[];
+  FeePaymentLinks?: FeePaymentLinkRecord[];
+  WhatsAppLogs?: WhatsAppMessageLogRecord[];
   Settings: SchoolSettings;
   Users: UserAccount[];
   AuditLog: AuditLogRecord[];
@@ -556,7 +756,16 @@ export interface AdmissionEnquiryRecord {
   status: 'Pending' | 'Contacted' | 'Admitted';
   paymentStatus?: 'Unpaid' | 'Paid' | 'Free';
   paymentAmount?: number;
-  paymentMode?: 'PhonePe' | 'UPI' | 'Pay at School';
+  paymentMode?:
+    | 'Razorpay'
+    | 'PhonePe PG'
+    | 'Cashfree'
+    | 'Paytm'
+    | 'PhonePe'
+    | 'UPI'
+    | 'Pay at School';
+  gatewayOrderId?: string;
+  gatewayPaymentId?: string;
   transactionRef?: string;
   paymentDate?: string;
   createdAt: string;
@@ -581,6 +790,7 @@ export interface PublicSchoolWebsiteData {
   phonepeNumber?: string;
   admissionEnquiryFee?: number;
   enableEnquiryPayment?: boolean;
+  paymentGateways?: PublicPaymentGatewayInfo;
   stats: {
     totalStudents: number;
     totalTeachers: number;
@@ -742,6 +952,11 @@ export interface PlayStoreAppConfig {
   versionName: string;
   versionCode: number;
   sha256Fingerprints: string[];
+  shortDescription?: string;
+  fullDescription?: string;
+  playStoreUrl?: string;
+  publishStatus?: 'Draft' | 'Testing' | 'In Review' | 'Published';
+  privacyPolicyUrl?: string;
   lastUpdated?: string;
 }
 

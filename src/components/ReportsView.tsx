@@ -604,6 +604,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <option value="All">All Modes</option>
                 <option value="Cash">Cash</option>
                 <option value="UPI">UPI</option>
+                <option value="Razorpay">Razorpay</option>
+                <option value="PhonePe PG">PhonePe PG</option>
+                <option value="Cashfree">Cashfree</option>
+                <option value="Paytm">Paytm</option>
                 <option value="Bank Transfer">Bank Transfer</option>
               </select>
             </div>

@@ -2154,7 +2154,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     <th className="py-2.5 px-4 font-medium">Student &amp; Guardian</th>
                     <th className="py-2.5 px-4 font-medium">Class</th>
                     <th className="py-2.5 px-4 font-medium">Mobile &amp; Address</th>
-                    <th className="py-2.5 px-4 font-medium">PhonePe / Payment</th>
+                    <th className="py-2.5 px-4 font-medium">Gateway / Payment</th>
                     <th className="py-2.5 px-4 font-medium">Status</th>
                     <th className="py-2.5 px-4 font-medium text-right">Actions</th>
                   </tr>

@@ -7,8 +7,10 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  CreditCard,
   ExternalLink,
   GraduationCap,
+  Lock,
   Mail,
   MapPin,
   Menu,
@@ -20,10 +22,20 @@ import {
   X,
 } from 'lucide-react';
 import QRCode from 'qrcode';
-import type { AdmissionEnquiryRecord, PublicSchoolWebsiteData } from '../types/erp';
+import type {
+  AdmissionEnquiryRecord,
+  IndianGatewayId,
+  PublicSchoolWebsiteData,
+} from '../types/erp';
 import type { PortalStatus } from './LoginView';
 import { apiRequest, formatDateIN, formatINR } from '../utils/format';
 import { getSchoolLogoUrl } from '../utils/schoolLogo';
+import {
+  type CreateOrderResponse,
+  INDIAN_GATEWAY_LABELS,
+  launchCashfreeCheckout,
+  launchRazorpayCheckout,
+} from '../utils/paymentCheckout';
 import { DynamicBackground } from './DynamicBackground';
 
 interface SchoolWebsiteViewProps {
@@ -91,10 +103,18 @@ export const SchoolWebsiteView: React.FC<SchoolWebsiteViewProps> = ({
   const [enquiryError, setEnquiryError] = useState('');
   const [submittedEnquiry, setSubmittedEnquiry] = useState<AdmissionEnquiryRecord | null>(null);
 
-  // PhonePe individual school payment state
+  // Indian payment gateway state for Admission Enquiry
+  const [selectedGateway, setSelectedGateway] = useState<IndianGatewayId>('direct_upi');
   const [transactionRef, setTransactionRef] = useState('');
   const [phonepeQrDataUrl, setPhonepeQrDataUrl] = useState<string>('');
   const [copiedUpi, setCopiedUpi] = useState(false);
+  const [gatewayBusy, setGatewayBusy] = useState(false);
+  const [sandboxOrder, setSandboxOrder] = useState<CreateOrderResponse | null>(null);
+  const [verifiedEnquiryPayment, setVerifiedEnquiryPayment] = useState<{
+    orderId: string;
+    paymentId: string;
+    paymentMode: string;
+  } | null>(null);
 
   const loadWebsiteData = useCallback(async (schoolIdOrCode: string) => {
     setLoading(true);
@@ -145,13 +165,39 @@ export const SchoolWebsiteView: React.FC<SchoolWebsiteViewProps> = ({
   const schoolAddress = siteData?.address || status.address;
   const schoolSession = siteData?.session || status.session;
   const enquiryFee = siteData?.admissionEnquiryFee ?? 200;
-  const schoolUpi = (siteData?.upiId || '').trim();
-  const schoolPhonepeName = (siteData?.phonepeMerchantName || siteData?.schoolName || status.schoolName).trim();
+  const gwInfo = siteData?.paymentGateways;
+  const schoolUpi = (gwInfo?.directUpi?.upiId || siteData?.upiId || '').trim();
+  const schoolPhonepeName = (
+    gwInfo?.directUpi?.merchantName ||
+    siteData?.phonepeMerchantName ||
+    siteData?.schoolName ||
+    status.schoolName
+  ).trim();
   const schoolLogoUrl = getSchoolLogoUrl(siteData || status);
   const schoolBannerUrl = (siteData?.largeTitleImage || status.largeTitleImage || '').trim();
 
+  const availableGateways = useMemo<IndianGatewayId[]>(() => {
+    if (!gwInfo) return schoolUpi ? ['direct_upi'] : [];
+    const list: IndianGatewayId[] = [];
+    if (gwInfo.razorpay?.enabled) list.push('razorpay');
+    if (gwInfo.phonepePg?.enabled) list.push('phonepe_pg');
+    if (gwInfo.cashfree?.enabled) list.push('cashfree');
+    if (gwInfo.paytm?.enabled) list.push('paytm');
+    if (gwInfo.directUpi?.enabled && schoolUpi) list.push('direct_upi');
+    if (list.length === 0 && schoolUpi) list.push('direct_upi');
+    return list;
+  }, [gwInfo, schoolUpi]);
+
   useEffect(() => {
-    if (!schoolUpi || enquiryFee <= 0) {
+    if (availableGateways.length === 0) return;
+    if (!availableGateways.includes(selectedGateway)) {
+      const def = gwInfo?.defaultGateway;
+      setSelectedGateway(def && availableGateways.includes(def) ? def : availableGateways[0]);
+    }
+  }, [availableGateways, gwInfo?.defaultGateway, selectedGateway]);
+
+  useEffect(() => {
+    if (!schoolUpi || enquiryFee <= 0 || selectedGateway !== 'direct_upi') {
       setPhonepeQrDataUrl('');
       return;
     }
@@ -159,7 +205,7 @@ export const SchoolWebsiteView: React.FC<SchoolWebsiteViewProps> = ({
     QRCode.toDataURL(upiUri, { width: 140, margin: 1 })
       .then((url) => setPhonepeQrDataUrl(url))
       .catch(() => setPhonepeQrDataUrl(''));
-  }, [schoolUpi, schoolPhonepeName, enquiryFee, studentName]);
+  }, [schoolUpi, schoolPhonepeName, enquiryFee, studentName, selectedGateway]);
 
   const phonepeIntentUrl = useMemo(() => {
     return `phonepe://pay?pa=${encodeURIComponent(schoolUpi)}&pn=${encodeURIComponent(schoolPhonepeName)}&am=${enquiryFee.toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Admission Enquiry - ${studentName || 'Student'}`)}`;
@@ -180,6 +226,120 @@ export const SchoolWebsiteView: React.FC<SchoolWebsiteViewProps> = ({
     setTimeout(() => setCopiedUpi(false), 2000);
   };
 
+  const verifyEnquiryGatewayPayment = async (params: {
+    orderId: string;
+    schoolId: string;
+    gatewayOrderId?: string;
+    gatewayPaymentId?: string;
+    gatewaySignature?: string;
+    sandboxToken?: string;
+    fallbackGatewayName: string;
+  }) => {
+    setGatewayBusy(true);
+    setEnquiryError('');
+    try {
+      const res = await apiRequest<{
+        verified: boolean;
+        gatewayOrderId: string;
+        gatewayPaymentId: string;
+        paymentMode: string;
+      }>('/api/payments/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          schoolId: params.schoolId,
+          orderId: params.orderId,
+          gatewayOrderId: params.gatewayOrderId,
+          gatewayPaymentId: params.gatewayPaymentId,
+          gatewaySignature: params.gatewaySignature,
+          sandboxToken: params.sandboxToken,
+        }),
+      });
+      setSandboxOrder(null);
+      setVerifiedEnquiryPayment({
+        orderId: res.gatewayOrderId || params.orderId,
+        paymentId: res.gatewayPaymentId,
+        paymentMode: res.paymentMode || params.fallbackGatewayName,
+      });
+      setTransactionRef(res.gatewayPaymentId);
+    } catch (err: unknown) {
+      setEnquiryError(err instanceof Error ? err.message : 'Unable to verify enquiry payment.');
+    } finally {
+      setGatewayBusy(false);
+    }
+  };
+
+  const handleStartEnquiryGatewayPay = async () => {
+    setEnquiryError('');
+    setGatewayBusy(true);
+    try {
+      const order = await apiRequest<CreateOrderResponse>('/api/payments/create-order', {
+        method: 'POST',
+        body: JSON.stringify({
+          schoolId: siteData?.schoolId || status.selectedSchoolId,
+          purpose: 'admission_enquiry',
+          gateway: selectedGateway,
+          payerName: fatherName || studentName || 'Applicant Guardian',
+          payerMobile: mobile.replace(/\D/g, '').slice(-10),
+        }),
+      });
+
+      if (order.checkoutMode === 'razorpay_sdk') {
+        setGatewayBusy(false);
+        await launchRazorpayCheckout({
+          order,
+          description: `Admission Enquiry Fee · ${studentName || 'Applicant'}`,
+          payerName: fatherName || studentName || 'Applicant Guardian',
+          payerMobile: mobile.replace(/\D/g, '').slice(-10),
+          onSuccess: (proof) => {
+            verifyEnquiryGatewayPayment({
+              orderId: order.orderId,
+              schoolId: order.schoolId,
+              gatewayOrderId: proof.gatewayOrderId,
+              gatewayPaymentId: proof.gatewayPaymentId,
+              gatewaySignature: proof.gatewaySignature,
+              fallbackGatewayName: 'Razorpay',
+            });
+          },
+          onFailure: (msg) => setEnquiryError(msg),
+        });
+        return;
+      }
+
+      if (order.checkoutMode === 'cashfree_sdk') {
+        setGatewayBusy(false);
+        await launchCashfreeCheckout({
+          order,
+          mode: gwInfo?.cashfree?.mode === 'production' ? 'production' : 'sandbox',
+          onSuccess: () => {
+            verifyEnquiryGatewayPayment({
+              orderId: order.orderId,
+              schoolId: order.schoolId,
+              gatewayOrderId: order.providerOrderId,
+              fallbackGatewayName: 'Cashfree',
+            });
+          },
+          onFailure: (msg) => setEnquiryError(msg),
+        });
+        return;
+      }
+
+      if (order.checkoutMode === 'redirect_url' && order.redirectUrl) {
+        window.location.assign(order.redirectUrl);
+        return;
+      }
+
+      if (order.checkoutMode === 'sandbox_modal') {
+        setSandboxOrder(order);
+        setGatewayBusy(false);
+        return;
+      }
+      setGatewayBusy(false);
+    } catch (err: unknown) {
+      setEnquiryError(err instanceof Error ? err.message : 'Unable to initiate gateway payment.');
+      setGatewayBusy(false);
+    }
+  };
+
   const handleEnquirySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setEnquiryError('');
@@ -193,6 +353,11 @@ export const SchoolWebsiteView: React.FC<SchoolWebsiteViewProps> = ({
     setSubmittingEnquiry(true);
     try {
       const paymentEnabled = siteData?.enableEnquiryPayment !== false && enquiryFee > 0;
+      const activeGatewayLabel =
+        verifiedEnquiryPayment?.paymentMode ||
+        (selectedGateway === 'direct_upi'
+          ? 'PhonePe'
+          : INDIAN_GATEWAY_LABELS[selectedGateway]?.title || 'UPI');
       const res = await apiRequest<{ enquiry: AdmissionEnquiryRecord }>('/api/public/admission-enquiry', {
         method: 'POST',
         body: JSON.stringify({
@@ -205,14 +370,16 @@ export const SchoolWebsiteView: React.FC<SchoolWebsiteViewProps> = ({
           address,
           previousSchool,
           notes,
-          paymentMode: 'PhonePe',
+          paymentMode: paymentEnabled ? activeGatewayLabel : 'Pay at School',
           paymentAmount: paymentEnabled ? enquiryFee : 0,
           transactionRef: paymentEnabled ? transactionRef : '',
+          gatewayOrderId: verifiedEnquiryPayment?.orderId,
+          gatewayPaymentId: verifiedEnquiryPayment?.paymentId,
           paymentStatus: !paymentEnabled
             ? 'Free'
-            : transactionRef
-            ? 'Paid'
-            : 'Unpaid',
+            : verifiedEnquiryPayment || transactionRef
+              ? 'Paid'
+              : 'Unpaid',
         }),
       });
       setSubmittedEnquiry(res.enquiry);
@@ -224,6 +391,8 @@ export const SchoolWebsiteView: React.FC<SchoolWebsiteViewProps> = ({
       setPreviousSchool('');
       setNotes('');
       setTransactionRef('');
+      setVerifiedEnquiryPayment(null);
+      setSandboxOrder(null);
     } catch (err: unknown) {
       setEnquiryError(err instanceof Error ? err.message : 'Unable to submit admission enquiry.');
     } finally {
@@ -1031,34 +1200,44 @@ export const SchoolWebsiteView: React.FC<SchoolWebsiteViewProps> = ({
                       </div>
                     </div>
 
-                    {/* PhonePe Payment status confirmation */}
-                    {submittedEnquiry.paymentMode === 'PhonePe' ? (
-                      <div className="p-4 rounded-xl bg-purple-50 border border-purple-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
+                    {/* Online Payment Status Confirmation */}
+                    {submittedEnquiry.paymentStatus !== 'Free' && (
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
                         <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 rounded-lg bg-[#5f259f] text-white flex items-center justify-center font-bold text-sm shadow-xs shrink-0">
-                            पे
+                          <div className="w-8 h-8 rounded-lg bg-blue-700 text-white flex items-center justify-center font-bold text-xs shrink-0">
+                            <CreditCard className="w-4 h-4" />
                           </div>
                           <div>
-                            <div className="font-bold text-slate-900 flex items-center gap-2">
-                              <span>PhonePe Payment Registered</span>
-                              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                                {submittedEnquiry.paymentStatus === 'Paid' ? 'UTR Submitted' : 'Pending Payment'}
+                            <div className="font-bold text-slate-900">
+                              {submittedEnquiry.paymentMode || 'Online'} ·{' '}
+                              <span
+                                className={
+                                  submittedEnquiry.paymentStatus === 'Paid'
+                                    ? 'text-emerald-700'
+                                    : 'text-amber-700'
+                                }
+                              >
+                                {submittedEnquiry.paymentStatus === 'Paid'
+                                  ? 'Payment Recorded'
+                                  : 'Pay at School / Pending'}
                               </span>
                             </div>
                             <div className="text-[11px] text-slate-600 mt-0.5">
                               Registration Fee: <strong>{formatINR(submittedEnquiry.paymentAmount || enquiryFee)}</strong>
                               {submittedEnquiry.transactionRef && (
-                                <> · UTR Ref: <span className="font-mono font-semibold text-purple-900">{submittedEnquiry.transactionRef}</span></>
+                                <> · Ref: <span className="font-mono font-semibold text-slate-900">{submittedEnquiry.transactionRef}</span></>
                               )}
                             </div>
                           </div>
                         </div>
-                        <div className="text-right shrink-0">
-                          <div className="text-[10px] text-slate-500 uppercase font-medium">Payee School Account</div>
-                          <div className="font-mono text-purple-900 font-semibold">{schoolUpi}</div>
-                        </div>
+                        {schoolUpi && (
+                          <div className="text-right shrink-0">
+                            <div className="text-[10px] text-slate-500 font-medium">School Account</div>
+                            <div className="font-mono text-slate-800 font-semibold">{schoolUpi}</div>
+                          </div>
+                        )}
                       </div>
-                    ) : null}
+                    )}
 
                     <div className="flex flex-wrap items-center gap-3">
                       <button
@@ -1208,117 +1387,233 @@ export const SchoolWebsiteView: React.FC<SchoolWebsiteViewProps> = ({
                       </div>
                     </div>
 
-                    {/* PhonePe / UPI Payment Gateway for Individual School */}
-                    {siteData?.enableEnquiryPayment !== false && enquiryFee > 0 && (
+                    {/* Popular Indian Payment Gateways for Admission Registration Fee */}
+                    {siteData?.enableEnquiryPayment !== false && enquiryFee > 0 && availableGateways.length > 0 && (
                       <div className="pt-4 border-t border-slate-200 space-y-3">
                         <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2.5">
-                            <div className="w-7 h-7 rounded-lg bg-[#5f259f] text-white flex items-center justify-center font-bold text-xs shadow-2xs">
-                              पे
-                            </div>
-                            <div>
-                              <span className="text-xs font-bold text-slate-900 block">
-                                Admission Enquiry Registration Fee
-                              </span>
-                              <span className="text-[11px] text-slate-500">
-                                Individual School Payment for {schoolTitle}
-                              </span>
-                            </div>
+                          <div>
+                            <span className="text-xs font-bold text-slate-900 block">
+                              Admission Enquiry Registration Fee
+                            </span>
+                            <span className="text-[11px] text-slate-500">
+                              Pay online via Razorpay, PhonePe, Cashfree, Paytm, or Direct UPI
+                            </span>
                           </div>
                           <div className="text-right">
-                            <span className="text-base font-bold font-mono text-[#5f259f]">
+                            <span className="text-base font-bold font-mono tabular-nums text-blue-700">
                               {formatINR(enquiryFee)}
                             </span>
                           </div>
                         </div>
 
-                        {/* Interactive PhonePe Box */}
-                        <div className="p-4 rounded-xl border border-purple-200 bg-linear-to-b from-purple-50/70 to-white space-y-4">
-                            <div className="flex flex-wrap sm:flex-nowrap items-center gap-4">
-                              {/* QR Code */}
-                              <div className="p-2 bg-white rounded-lg border border-purple-200 shadow-2xs shrink-0 flex flex-col items-center">
-                                {phonepeQrDataUrl ? (
-                                  <img
-                                    src={phonepeQrDataUrl}
-                                    alt={`PhonePe QR Code for ${schoolTitle}`}
-                                    className="w-28 h-28 object-contain"
-                                  />
-                                ) : (
-                                  <div className="w-28 h-28 flex items-center justify-center text-xs text-slate-400 bg-slate-50 rounded">
-                                    Loading QR...
-                                  </div>
-                                )}
-                                <span className="text-[9px] font-bold text-[#5f259f] uppercase tracking-wider mt-1">
-                                  Scan to Pay {formatINR(enquiryFee)}
+                        {verifiedEnquiryPayment ? (
+                          <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3 text-xs">
+                            <div className="flex items-center gap-2.5">
+                              <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0" />
+                              <div>
+                                <div className="font-bold text-slate-900">
+                                  Payment Verified via {verifiedEnquiryPayment.paymentMode}
+                                </div>
+                                <div className="text-[11px] text-slate-600 font-mono">
+                                  Txn ID: {verifiedEnquiryPayment.paymentId}
+                                </div>
+                              </div>
+                            </div>
+                            <span className="text-xs font-bold text-emerald-800 font-mono tabular-nums">
+                              {formatINR(enquiryFee)} Paid
+                            </span>
+                          </div>
+                        ) : sandboxOrder ? (
+                          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-3">
+                            <div className="flex items-center justify-between text-xs">
+                              <div>
+                                <span className="font-bold text-slate-900">
+                                  {INDIAN_GATEWAY_LABELS[sandboxOrder.gateway].title} Checkout
+                                </span>
+                                <span className="text-slate-500 ml-2 font-mono">
+                                  Order {sandboxOrder.orderId}
                                 </span>
                               </div>
-
-                              <div className="space-y-2 text-xs flex-1 min-w-0">
-                                <div>
-                                  <div className="text-[11px] text-slate-500 font-medium">School Payee Account:</div>
-                                  <div className="font-bold text-slate-900 truncate">{schoolPhonepeName}</div>
-                                </div>
-
-                                <div className="flex items-center gap-2">
-                                  <span className="text-[11px] text-slate-500 font-medium shrink-0">School UPI ID:</span>
-                                  <span className="font-mono font-bold text-purple-900 bg-purple-100/80 px-2 py-0.5 rounded truncate">
-                                    {schoolUpi}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={handleCopyUpi}
-                                    className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-purple-100 transition-colors"
-                                    title="Copy UPI ID"
-                                  >
-                                    {copiedUpi ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                                  </button>
-                                </div>
-
-                                {/* Direct Mobile Deep Links */}
-                                <div className="pt-1 flex flex-wrap items-center gap-2">
-                                  <a
-                                    href={phonepeIntentUrl}
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#5f259f] hover:bg-[#4d1d84] text-white text-xs font-semibold shadow-2xs transition-colors"
-                                  >
-                                    <Smartphone className="w-3.5 h-3.5" />
-                                    <span>Pay with PhonePe</span>
-                                  </a>
-                                  <a
-                                    href={genericUpiUrl}
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-purple-300 bg-white hover:bg-purple-50 text-purple-900 text-xs font-medium transition-colors"
-                                  >
-                                    <span>Other UPI (GPay/Paytm)</span>
-                                    <ExternalLink className="w-3 h-3 text-purple-600" />
-                                  </a>
-                                </div>
-                              </div>
+                              <span className="font-mono font-bold text-blue-700">
+                                {formatINR(sandboxOrder.amount)}
+                              </span>
                             </div>
-
-                            {/* UTR Reference Input */}
-                            <div className="pt-2 border-t border-purple-100">
-                              <label className="block text-xs font-semibold text-slate-800 mb-1">
-                                PhonePe 12-Digit UTR / Transaction Reference ID (Optional)
-                              </label>
-                              <div className="flex gap-2">
-                                <input
-                                  type="text"
-                                  value={transactionRef}
-                                  onChange={(e) => setTransactionRef(e.target.value.replace(/\s+/g, ''))}
-                                  placeholder="e.g. 434526718290 or UPI Ref No"
-                                  className="flex-1 px-3 py-2 text-xs border border-purple-200 rounded-lg bg-white font-mono focus:outline-none focus:ring-2 focus:ring-[#5f259f]"
-                                />
-                                {transactionRef && (
-                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[11px] font-semibold">
-                                    <Check className="w-3 h-3" />
-                                    <span>Attached</span>
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-[11px] text-slate-500 mt-1">
-                                After completing your payment in PhonePe, paste the 12-digit UTR from your receipt to attach it to this enquiry.
+                            {sandboxOrder.warningNote && (
+                              <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                                {sandboxOrder.warningNote}
                               </p>
+                            )}
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={gatewayBusy}
+                                onClick={() =>
+                                  verifyEnquiryGatewayPayment({
+                                    orderId: sandboxOrder.orderId,
+                                    schoolId: sandboxOrder.schoolId,
+                                    gatewayOrderId: sandboxOrder.providerOrderId,
+                                    sandboxToken: sandboxOrder.sandboxToken,
+                                    fallbackGatewayName: INDIAN_GATEWAY_LABELS[sandboxOrder.gateway].title,
+                                  })
+                                }
+                                className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                              >
+                                <Lock className="w-3.5 h-3.5" />
+                                <span>
+                                  {gatewayBusy
+                                    ? 'Verifying...'
+                                    : `Authorize & Pay ${formatINR(sandboxOrder.amount)}`}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSandboxOrder(null)}
+                                className="px-3 py-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-700 hover:bg-slate-100"
+                              >
+                                Cancel
+                              </button>
                             </div>
                           </div>
+                        ) : (
+                          <>
+                            {/* Gateway Selector Buttons */}
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                              {availableGateways.map((gwId) => {
+                                const info = INDIAN_GATEWAY_LABELS[gwId];
+                                const active = selectedGateway === gwId;
+                                return (
+                                  <button
+                                    key={gwId}
+                                    type="button"
+                                    onClick={() => setSelectedGateway(gwId)}
+                                    className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                                      active
+                                        ? 'border-blue-700 bg-blue-50/70 text-slate-900'
+                                        : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                                    }`}
+                                  >
+                                    <div className="text-xs font-bold">{info.title}</div>
+                                    <div className="text-[10px] text-slate-500 truncate">
+                                      {info.methods}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {selectedGateway !== 'direct_upi' ? (
+                              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-2.5">
+                                <button
+                                  type="button"
+                                  disabled={gatewayBusy}
+                                  onClick={handleStartEnquiryGatewayPay}
+                                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                                >
+                                  <CreditCard className="w-4 h-4" />
+                                  <span>
+                                    {gatewayBusy
+                                      ? 'Starting Checkout...'
+                                      : `Pay ${formatINR(enquiryFee)} with ${INDIAN_GATEWAY_LABELS[selectedGateway].title}`}
+                                  </span>
+                                </button>
+                                <p className="text-[11px] text-slate-500 text-center">
+                                  Complete payment first, or submit enquiry now to pay at the school admission desk.
+                                </p>
+                              </div>
+                            ) : (
+                              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-4">
+                                <div className="flex flex-wrap sm:flex-nowrap items-center gap-4">
+                                  <div className="p-2 bg-white rounded-lg border border-slate-200 shrink-0 flex flex-col items-center">
+                                    {phonepeQrDataUrl ? (
+                                      <img
+                                        src={phonepeQrDataUrl}
+                                        alt={`UPI QR Code for ${schoolTitle}`}
+                                        className="w-28 h-28 object-contain"
+                                      />
+                                    ) : (
+                                      <div className="w-28 h-28 flex items-center justify-center text-xs text-slate-400 bg-slate-50 rounded">
+                                        Loading QR...
+                                      </div>
+                                    )}
+                                    <span className="text-[10px] font-semibold text-slate-700 mt-1">
+                                      Scan to Pay {formatINR(enquiryFee)}
+                                    </span>
+                                  </div>
+
+                                  <div className="space-y-2 text-xs flex-1 min-w-0">
+                                    <div>
+                                      <div className="text-[11px] text-slate-500 font-medium">
+                                        School Payee Account:
+                                      </div>
+                                      <div className="font-bold text-slate-900 truncate">
+                                        {schoolPhonepeName}
+                                      </div>
+                                    </div>
+
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-[11px] text-slate-500 font-medium shrink-0">
+                                        UPI ID:
+                                      </span>
+                                      <span className="font-mono font-bold text-slate-900 bg-white border border-slate-200 px-2 py-0.5 rounded truncate">
+                                        {schoolUpi}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={handleCopyUpi}
+                                        className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200 transition-colors"
+                                        title="Copy UPI ID"
+                                      >
+                                        {copiedUpi ? (
+                                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                        ) : (
+                                          <Copy className="w-3.5 h-3.5" />
+                                        )}
+                                      </button>
+                                    </div>
+
+                                    <div className="pt-1 flex flex-wrap items-center gap-2">
+                                      <a
+                                        href={phonepeIntentUrl}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#5f259f] hover:bg-[#4d1d84] text-white text-xs font-semibold transition-colors"
+                                      >
+                                        <Smartphone className="w-3.5 h-3.5" />
+                                        <span>Pay with PhonePe</span>
+                                      </a>
+                                      <a
+                                        href={genericUpiUrl}
+                                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-medium transition-colors"
+                                      >
+                                        <span>GPay / Paytm / BHIM</span>
+                                        <ExternalLink className="w-3 h-3 text-slate-500" />
+                                      </a>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="pt-2 border-t border-slate-200">
+                                  <label className="block text-xs font-semibold text-slate-800 mb-1">
+                                    12-Digit UTR / UPI Reference ID (Optional)
+                                  </label>
+                                  <div className="flex gap-2">
+                                    <input
+                                      type="text"
+                                      value={transactionRef}
+                                      onChange={(e) => setTransactionRef(e.target.value.replace(/\s+/g, ''))}
+                                      placeholder="e.g. 434526718290 or UPI Ref No"
+                                      className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white font-mono focus:outline-none focus:ring-2 focus:ring-blue-700"
+                                    />
+                                    {transactionRef && (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[11px] font-semibold">
+                                        <Check className="w-3 h-3" />
+                                        <span>Attached</span>
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                          </>
+                        )}
                       </div>
                     )}
 

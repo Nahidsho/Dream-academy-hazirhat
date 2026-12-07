@@ -4,12 +4,15 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   History,
   IndianRupee,
+  Link2,
   MessageCircle,
   Plus,
   QrCode,
   Receipt,
+  Send,
   Smartphone,
   Trash2,
   Users,
@@ -183,6 +186,9 @@ export const FeesView: React.FC<FeesViewProps> = ({
     channel: AutoNotifyChannel;
     mobile: string;
   } | null>(null);
+  const [lastReceiptPdfUrl, setLastReceiptPdfUrl] = useState<string | null>(null);
+  const [sendingPdfWa, setSendingPdfWa] = useState(false);
+  const [sendingPayLink, setSendingPayLink] = useState(false);
   const [copiedSmsText, setCopiedSmsText] = useState(false);
 
   const [senderMobileInput, setSenderMobileInput] = useState<string>(() =>
@@ -585,6 +591,9 @@ export const FeesView: React.FC<FeesViewProps> = ({
     try {
       const res = await apiRequest<{
         receipt: FeeCollectionRecord;
+        pdfUrl?: string;
+        whatsappText?: string;
+        whatsappApiScheduled?: boolean;
         state: Partial<ErpDatabase> & { feeSummaries?: StudentFeeSummary[] };
       }>(
         '/api/fees/collect',
@@ -614,31 +623,44 @@ export const FeesView: React.FC<FeesViewProps> = ({
       );
       onStateUpdate(res.state);
       setActiveReceipt(res.receipt);
+      setLastReceiptPdfUrl(res.pdfUrl || null);
       setReceiptNotifyMobile(targetMobile);
       setCopiedSmsText(false);
 
       const updatedSummary =
         (res.state.feeSummaries || []).find((s) => s.student.id === res.receipt.studentId) || null;
-      const notifyMsg = buildFeeReceiptNotificationMessage({
-        receipt: res.receipt,
-        summary: updatedSummary,
-        settings,
-      });
+      const notifyMsg =
+        res.whatsappText ||
+        buildFeeReceiptNotificationMessage({
+          receipt: res.receipt,
+          summary: updatedSummary,
+          settings,
+        });
 
       let statusNote = `Receipt ${res.receipt.receiptNo} generated for ${formatINR(res.receipt.amountPaid)}.`;
       if (autoNotifyChannel === 'whatsapp') {
-        const waUrl = buildWhatsAppUrl(targetMobile, notifyMsg);
-        if (waUrl) {
-          triggerExternalUri(waUrl, true);
+        const cleanDigits = targetMobile.replace(/\D/g, '');
+        if (settings?.whatsappApi?.enabled && settings?.whatsappApi?.autoSendFeeReceipt && cleanDigits.length >= 10) {
           setLastAutoTriggeredReceipt({
             receiptId: res.receipt.id,
             channel: 'whatsapp',
             mobile: targetMobile,
           });
-          statusNote += ` Opening WhatsApp for ${targetMobile}.`;
+          statusNote += ` Auto-sending WhatsApp SMS & PDF Fee Receipt to ${targetMobile}.`;
         } else {
-          setLastAutoTriggeredReceipt(null);
-          statusNote += ' Enter a valid 10-digit mobile number below to send via WhatsApp.';
+          const waUrl = buildWhatsAppUrl(targetMobile, notifyMsg);
+          if (waUrl) {
+            triggerExternalUri(waUrl, true);
+            setLastAutoTriggeredReceipt({
+              receiptId: res.receipt.id,
+              channel: 'whatsapp',
+              mobile: targetMobile,
+            });
+            statusNote += ` Opening WhatsApp with PDF receipt link for ${targetMobile}.`;
+          } else {
+            setLastAutoTriggeredReceipt(null);
+            statusNote += ' Enter a valid 10-digit mobile number below to send via WhatsApp.';
+          }
         }
       } else if (autoNotifyChannel === 'sms') {
         const smsUrl = buildSmsUrl(targetMobile, notifyMsg);
@@ -666,6 +688,105 @@ export const FeesView: React.FC<FeesViewProps> = ({
       setErr(error instanceof Error ? error.message : 'Fee collection failed.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSendReceiptWhatsAppPdf = async (
+    receipt: FeeCollectionRecord,
+    mobile: string,
+    sendViaApi: boolean
+  ) => {
+    setSendingPdfWa(true);
+    setErr('');
+    setMsg('');
+    try {
+      const res = await apiRequest<{
+        pdfUrl: string;
+        whatsappText: string;
+        whatsappUrl?: string | null;
+        apiSent?: boolean;
+        apiError?: string;
+        state?: Partial<ErpDatabase>;
+      }>(
+        '/api/fees/receipt-whatsapp',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            receiptId: receipt.id,
+            mobile,
+            sendViaApi,
+          }),
+        },
+        token
+      );
+      setLastReceiptPdfUrl(res.pdfUrl);
+      if (res.state) onStateUpdate(res.state);
+
+      if (sendViaApi) {
+        if (res.apiSent) {
+          setMsg(`PDF Fee Receipt #${receipt.receiptNo} sent via WhatsApp API to ${mobile}.`);
+        } else if (res.whatsappUrl) {
+          triggerExternalUri(res.whatsappUrl, true);
+          setMsg(
+            res.apiError
+              ? `WhatsApp API note: ${res.apiError}. Opened WhatsApp link with PDF receipt.`
+              : `Opened WhatsApp with PDF Fee Receipt link.`
+          );
+        } else {
+          setErr(res.apiError || 'WhatsApp API send failed. Check mobile number or WhatsApp API settings.');
+        }
+      } else {
+        triggerExternalUri(res.pdfUrl, true);
+      }
+    } catch (error: unknown) {
+      setErr(error instanceof Error ? error.message : 'Failed to prepare PDF Fee Receipt.');
+    } finally {
+      setSendingPdfWa(false);
+    }
+  };
+
+  const handleSendStudentPaymentLink = async (studentId: string, amountDue: number) => {
+    setSendingPayLink(true);
+    setErr('');
+    setMsg('');
+    try {
+      const res = await apiRequest<{
+        paymentUrl: string;
+        whatsappUrl?: string | null;
+        whatsappApiSent: boolean;
+        state: Partial<ErpDatabase>;
+      }>(
+        '/api/payments/create-link',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            studentId,
+            amount: Math.max(1, Math.round(amountDue)),
+            monthLabel: selectedMonths.length > 0 ? selectedMonths.join(', ') : collectForm.month,
+            sendWhatsApp: true,
+          }),
+        },
+        token
+      );
+      if (res.state) onStateUpdate(res.state);
+      try {
+        await navigator.clipboard?.writeText(res.paymentUrl);
+      } catch {
+        // clipboard optional
+      }
+
+      if (res.whatsappApiSent) {
+        setMsg('Online Payment Link sent automatically via WhatsApp API! Fee will auto-mark PAID in ERP once paid.');
+      } else if (res.whatsappUrl) {
+        triggerExternalUri(res.whatsappUrl, true);
+        setMsg(`Payment Link copied & WhatsApp opened: ${res.paymentUrl}`);
+      } else {
+        setMsg(`Payment Link created & copied: ${res.paymentUrl}`);
+      }
+    } catch (error: unknown) {
+      setErr(error instanceof Error ? error.message : 'Failed to send WhatsApp payment link.');
+    } finally {
+      setSendingPayLink(false);
     }
   };
 
@@ -835,8 +956,11 @@ export const FeesView: React.FC<FeesViewProps> = ({
       summary: summaryForReceipt,
       settings,
     });
-    const waUrl = buildWhatsAppUrl(activeTargetMobile, receiptSmsText);
-    const smsUrl = buildSmsUrl(activeTargetMobile, receiptSmsText);
+    const receiptTextWithPdf = lastReceiptPdfUrl
+      ? `${receiptSmsText}\nOfficial PDF Receipt: ${lastReceiptPdfUrl}`
+      : receiptSmsText;
+    const waUrl = buildWhatsAppUrl(activeTargetMobile, receiptTextWithPdf);
+    const smsUrl = buildSmsUrl(activeTargetMobile, receiptTextWithPdf);
     const wasAutoLaunched = lastAutoTriggeredReceipt?.receiptId === activeReceipt.id;
 
     return (
@@ -916,6 +1040,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
               pdfLabel="Save PDF"
               onClose={() => {
                 setActiveReceipt(null);
+                setLastReceiptPdfUrl(null);
                 setReceiptNotifyMobile('');
                 setLastAutoTriggeredReceipt(null);
               }}
@@ -953,6 +1078,40 @@ export const FeesView: React.FC<FeesViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {lastReceiptPdfUrl ? (
+              <a
+                href={lastReceiptPdfUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download Official PDF</span>
+              </a>
+            ) : (
+              <button
+                type="button"
+                disabled={sendingPdfWa}
+                onClick={() => handleSendReceiptWhatsAppPdf(activeReceipt, activeTargetMobile, false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap transition-colors disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{sendingPdfWa ? 'Generating PDF...' : 'Download Official PDF'}</span>
+              </button>
+            )}
+
+            {settings?.whatsappApi?.enabled && activeTargetMobile.replace(/\D/g, '').length >= 10 && (
+              <button
+                type="button"
+                disabled={sendingPdfWa}
+                onClick={() => handleSendReceiptWhatsAppPdf(activeReceipt, activeTargetMobile, true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold whitespace-nowrap transition-colors disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{sendingPdfWa ? 'Sending PDF...' : 'Send PDF via WhatsApp API'}</span>
+              </button>
+            )}
+
             {waUrl ? (
               <a
                 href={waUrl}
@@ -989,7 +1148,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
               type="button"
               onClick={async () => {
                 try {
-                  await navigator.clipboard.writeText(receiptSmsText);
+                  await navigator.clipboard.writeText(receiptTextWithPdf);
                   setCopiedSmsText(true);
                   window.setTimeout(() => setCopiedSmsText(false), 2500);
                 } catch {
@@ -1602,14 +1761,18 @@ export const FeesView: React.FC<FeesViewProps> = ({
             </div>
           )}
 
-          {/* Parent Online UPI Payment Modal */}
+          {/* Parent Online Payment Modal */}
           {parentPayModalOpen && activeLedgerSummary && (
             <ParentOnlinePaymentModal
               student={activeLedgerSummary.student}
               pendingAmount={activeLedgerSummary.pendingAmount}
               schoolName={settings?.schoolName || 'School ERP'}
+              schoolId={user.schoolId}
               upiId={settings?.upiId || ''}
               phonepeMerchantName={settings?.phonepeMerchantName}
+              paymentGateways={settings?.paymentGateways}
+              token={token}
+              onPaymentSuccess={(nextState) => onStateUpdate(nextState)}
               onClose={() => setParentPayModalOpen(false)}
             />
           )}
@@ -1850,6 +2013,24 @@ export const FeesView: React.FC<FeesViewProps> = ({
                   <Users className="w-3.5 h-3.5" />
                   <span>From Same Contact ({sameContactSiblings.length})</span>
                 </button>
+
+                {collectStudentSummary && canCollectFee && (
+                  <button
+                    type="button"
+                    disabled={sendingPayLink}
+                    onClick={() =>
+                      handleSendStudentPaymentLink(
+                        collectStudentSummary.student.id,
+                        Number(collectForm.amountPaid) || collectStudentSummary.pendingAmount || 1000
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+                    title="Generate online payment link and send via WhatsApp (auto-marks PAID in ERP)"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    <span>{sendingPayLink ? 'Sending Link...' : 'Send Pay Link (WhatsApp)'}</span>
+                  </button>
+                )}
 
                 {showSameContactList && (
                   <div className="absolute right-0 top-10 z-30 bg-white border border-slate-200 rounded-lg shadow-lg p-2.5 w-72 space-y-1.5 text-xs">

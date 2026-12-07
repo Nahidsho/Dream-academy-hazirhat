@@ -13,6 +13,7 @@ import {
   Filter,
   GraduationCap,
   IndianRupee,
+  Link2,
   MessageCircle,
   PhoneCall,
   Receipt,
@@ -22,8 +23,8 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import type { AuthUserPublic, ErpDatabase, StudentFeeSummary, StudentRecord } from '../types/erp';
-import { formatINR } from '../utils/format';
+import type { AuthUserPublic, ErpDatabase, StudentFeeSummary, StudentRecord, WhatsAppMessageLogRecord } from '../types/erp';
+import { apiRequest, formatINR } from '../utils/format';
 import { hasClientPermission } from '../utils/permissions';
 import { buildWhatsAppUrl, getEffectiveSenderNumber } from '../utils/receiptNotify';
 import { getStudentMonthsBreakdown } from '../utils/feeMonths';
@@ -54,6 +55,8 @@ export type NavSection =
 interface DashboardViewProps {
   user: AuthUserPublic;
   data: Partial<ErpDatabase> & { feeSummaries?: StudentFeeSummary[] };
+  token?: string;
+  onStateUpdate?: (next: Partial<ErpDatabase>) => void;
   onNavigate: (section: NavSection, subTab?: string) => void;
 }
 
@@ -73,7 +76,13 @@ interface DefaulterItem {
   status: 'Missed' | 'Partial';
 }
 
-export const DashboardView: React.FC<DashboardViewProps> = ({ user, data, onNavigate }) => {
+export const DashboardView: React.FC<DashboardViewProps> = ({
+  user,
+  data,
+  token,
+  onStateUpdate,
+  onNavigate,
+}) => {
   const summary = data.Dashboard;
   const canStudents = user.role === 'admin' ? hasClientPermission(user, 'students') : user.role === 'teacher';
   const canCollectFee = user.role === 'admin' && hasClientPermission(user, 'fees_collect');
@@ -89,6 +98,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, data, onNavi
   const [defaulterSearch, setDefaulterSearch] = useState<string>('');
   const [defaulterStatusFilter, setDefaulterStatusFilter] = useState<'ALL' | 'Missed' | 'Partial'>('ALL');
   const [sentWhatsAppMap, setSentWhatsAppMap] = useState<Record<string, boolean>>({});
+  const [waSendingId, setWaSendingId] = useState<string | null>(null);
+  const [waBulkBusy, setWaBulkBusy] = useState(false);
+  const [payLinkSendingId, setPayLinkSendingId] = useState<string | null>(null);
+  const [bulkPayLinkBusy, setBulkPayLinkBusy] = useState(false);
+  const [waNotice, setWaNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [showAllDefaulters, setShowAllDefaulters] = useState(false);
   const [paymentModalStudent, setPaymentModalStudent] = useState<{
     student: StudentRecord;
@@ -317,19 +331,64 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, data, onNavi
     return allDefaulters.reduce((acc, d) => acc + d.totalPendingDue, 0);
   }, [allDefaulters]);
 
-  const getWhatsAppReminderUrl = (defaulter: DefaulterItem): string | null => {
+  const getWhatsAppReminderText = (defaulter: DefaulterItem): string => {
     const clsLabel = defaulter.section ? `${defaulter.className} (${defaulter.section})` : defaulter.className;
-    const msg =
+    return (
       `Dear Parent, this is an automated fee payment reminder from ${schoolName}.\n` +
       `The scheduled monthly fee for ${defaulter.name} (${clsLabel}, Adm No: ${defaulter.admissionNo}) for ${currentMonthName} has not been paid.\n` +
       `Due for ${currentMonthName}: Rs. ${defaulter.currentMonthDue.toLocaleString('en-IN')}\n` +
       `Total Pending Balance: Rs. ${defaulter.totalPendingDue.toLocaleString('en-IN')}\n` +
       `Kindly clear the pending fee at the school office.${officeContact ? ` Contact: ${officeContact}.` : ''}\n` +
-      `Thank you!`;
-    return buildWhatsAppUrl(defaulter.mobile, msg);
+      `Thank you!`
+    );
   };
 
-  const handleSendSingleWhatsApp = (defaulter: DefaulterItem) => {
+  const getWhatsAppReminderUrl = (defaulter: DefaulterItem): string | null => {
+    return buildWhatsAppUrl(defaulter.mobile, getWhatsAppReminderText(defaulter));
+  };
+
+  const isWhatsAppApiActive = Boolean(settings?.whatsappApi?.enabled && token);
+
+  const handleSendSingleWhatsApp = async (defaulter: DefaulterItem) => {
+    setWaNotice(null);
+    if (isWhatsAppApiActive && token) {
+      try {
+        setWaSendingId(defaulter.student.id);
+        const res = await apiRequest<{
+          ok: boolean;
+          log: WhatsAppMessageLogRecord;
+          error?: string;
+          state: Partial<ErpDatabase>;
+        }>(
+          '/api/whatsapp/send',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              mobile: defaulter.mobile,
+              recipientName: `${defaulter.fatherName || 'Parent'} (${defaulter.name})`,
+              message: getWhatsAppReminderText(defaulter),
+              category: 'Fee Reminder',
+            }),
+          },
+          token
+        );
+        if (res.state) onStateUpdate?.(res.state);
+        setSentWhatsAppMap((prev) => ({ ...prev, [defaulter.student.id]: true }));
+        setWaNotice({
+          type: 'ok',
+          text: `WhatsApp API reminder sent to ${defaulter.name} (${defaulter.mobile}).`,
+        });
+      } catch (error: unknown) {
+        setWaNotice({
+          type: 'err',
+          text: error instanceof Error ? error.message : 'Failed to send WhatsApp API message.',
+        });
+      } finally {
+        setWaSendingId(null);
+      }
+      return;
+    }
+
     const url = getWhatsAppReminderUrl(defaulter);
     if (!url) return;
     setSentWhatsAppMap((prev) => ({ ...prev, [defaulter.student.id]: true }));
@@ -342,9 +401,56 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, data, onNavi
     document.body.removeChild(a);
   };
 
-  const handleSendBulkWhatsApp = () => {
+  const handleSendBulkWhatsApp = async () => {
     const targets = filteredDefaulters.filter((d) => d.mobile && d.mobile.length >= 10);
     if (targets.length === 0) return;
+
+    setWaNotice(null);
+    if (isWhatsAppApiActive && token) {
+      try {
+        setWaBulkBusy(true);
+        const res = await apiRequest<{
+          ok: boolean;
+          sentCount: number;
+          failedCount: number;
+          total: number;
+          state: Partial<ErpDatabase>;
+        }>(
+          '/api/whatsapp/broadcast',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              audience: defaulterClassFilter !== 'All' ? 'class_parents' : 'defaulters',
+              className: defaulterClassFilter !== 'All' ? defaulterClassFilter : undefined,
+              message:
+                `Dear {parentName}, monthly fee reminder from {schoolName}. Pending balance for {studentName} ({className}) is {pendingAmount}. Please pay online via Parent App or school office.`,
+              category: 'Fee Reminder',
+            }),
+          },
+          token
+        );
+        if (res.state) onStateUpdate?.(res.state);
+        const nextMap = { ...sentWhatsAppMap };
+        targets.forEach((t) => {
+          nextMap[t.student.id] = true;
+        });
+        setSentWhatsAppMap(nextMap);
+        setWaNotice({
+          type: res.sentCount > 0 ? 'ok' : 'err',
+          text: `WhatsApp API Bulk Reminder: ${res.sentCount}/${res.total} sent${
+            res.failedCount > 0 ? ` (${res.failedCount} failed)` : ''
+          }.`,
+        });
+      } catch (error: unknown) {
+        setWaNotice({
+          type: 'err',
+          text: error instanceof Error ? error.message : 'Bulk WhatsApp API dispatch failed.',
+        });
+      } finally {
+        setWaBulkBusy(false);
+      }
+      return;
+    }
 
     const nextMap = { ...sentWhatsAppMap };
     targets.forEach((t) => {
@@ -362,6 +468,115 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, data, onNavi
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
+    }
+  };
+
+  const handleSendPaymentLink = async (defaulter: DefaulterItem) => {
+    if (!token) return;
+    setWaNotice(null);
+    setPayLinkSendingId(defaulter.student.id);
+    try {
+      const res = await apiRequest<{
+        paymentUrl: string;
+        whatsappUrl?: string | null;
+        whatsappApiSent: boolean;
+        whatsappError?: string;
+        state: Partial<ErpDatabase>;
+      }>(
+        '/api/payments/create-link',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            studentId: defaulter.student.id,
+            amount: Math.max(1, Math.round(defaulter.totalPendingDue || defaulter.currentMonthDue || 1)),
+            monthLabel: currentMonthName,
+            sendWhatsApp: true,
+          }),
+        },
+        token
+      );
+      if (res.state) onStateUpdate?.(res.state);
+      try {
+        await navigator.clipboard?.writeText(res.paymentUrl);
+      } catch {
+        // clipboard optional
+      }
+
+      if (res.whatsappApiSent) {
+        setSentWhatsAppMap((prev) => ({ ...prev, [defaulter.student.id]: true }));
+        setWaNotice({
+          type: 'ok',
+          text: `Payment link sent via WhatsApp API to ${defaulter.name} (${defaulter.mobile}). Auto-marks PAID in ERP once paid.`,
+        });
+      } else if (res.whatsappUrl) {
+        const a = document.createElement('a');
+        a.href = res.whatsappUrl;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setSentWhatsAppMap((prev) => ({ ...prev, [defaulter.student.id]: true }));
+        setWaNotice({
+          type: 'ok',
+          text: `Payment link created & copied for ${defaulter.name}. Opening WhatsApp to send.`,
+        });
+      } else {
+        setWaNotice({
+          type: 'ok',
+          text: `Payment link copied for ${defaulter.name}: ${res.paymentUrl}`,
+        });
+      }
+    } catch (error: unknown) {
+      setWaNotice({
+        type: 'err',
+        text: error instanceof Error ? error.message : 'Unable to generate payment link.',
+      });
+    } finally {
+      setPayLinkSendingId(null);
+    }
+  };
+
+  const handleBulkPaymentLinks = async () => {
+    if (!token || filteredDefaulters.length === 0) return;
+    setWaNotice(null);
+    if (!isWhatsAppApiActive) {
+      await handleSendPaymentLink(filteredDefaulters[0]);
+      return;
+    }
+    setBulkPayLinkBusy(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        sentCount: number;
+        failedCount: number;
+        total: number;
+        state: Partial<ErpDatabase>;
+      }>(
+        '/api/payments/bulk-links',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            className: defaulterClassFilter !== 'All' ? defaulterClassFilter : undefined,
+            monthLabel: currentMonthName,
+          }),
+        },
+        token
+      );
+      if (res.state) onStateUpdate?.(res.state);
+      setWaNotice({
+        type: res.sentCount > 0 ? 'ok' : 'err',
+        text: `Online Fee Payment Links sent via WhatsApp API: ${res.sentCount}/${res.total} parents notified${
+          res.failedCount > 0 ? ` (${res.failedCount} failed)` : ''
+        }.`,
+      });
+    } catch (error: unknown) {
+      setWaNotice({
+        type: 'err',
+        text: error instanceof Error ? error.message : 'Failed to send bulk payment links.',
+      });
+    } finally {
+      setBulkPayLinkBusy(false);
     }
   };
 
@@ -588,12 +803,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, data, onNavi
           </div>
         </div>
 
-        {/* WhatsApp Balance */}
+        {/* WhatsApp Business API Status */}
         <div className="bg-[#00a65a] text-white rounded shadow-sm p-4 flex items-center justify-between">
           <div className="space-y-1">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-100">WA BALANCE NOT FOUND</div>
-            <div className="text-lg font-bold">Buy NOW</div>
-            <div className="text-[10px] text-emerald-100">SMS Gateway Ready</div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-100">
+              {settings?.whatsappApi?.enabled ? 'WHATSAPP API LIVE' : 'WHATSAPP GATEWAY'}
+            </div>
+            <div className="text-lg font-bold capitalize">
+              {settings?.whatsappApi?.enabled
+                ? (settings.whatsappApi.provider || 'meta_cloud').replace('_', ' ')
+                : 'Direct Link Mode'}
+            </div>
+            {canSettings ? (
+              <button
+                type="button"
+                onClick={() => onNavigate('settings', 'whatsapp')}
+                className="mt-0.5 bg-black/20 hover:bg-black/30 text-white text-[11px] px-2 py-0.5 rounded font-medium transition-colors inline-block cursor-pointer"
+              >
+                {settings?.whatsappApi?.enabled
+                  ? `API Console (${(data.WhatsAppLogs || []).filter((l) => l.status === 'Sent').length} Sent)`
+                  : 'Configure WhatsApp API →'}
+              </button>
+            ) : (
+              <div className="text-[10px] text-emerald-100">
+                {settings?.whatsappApi?.enabled ? 'Auto-Alerts Active' : 'Manual WhatsApp Ready'}
+              </div>
+            )}
           </div>
           <div className="p-3 rounded-full bg-white/20">
             <PhoneCall className="w-8 h-8 text-white" />
@@ -998,14 +1233,50 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, data, onNavi
               <button
                 type="button"
                 onClick={handleSendBulkWhatsApp}
-                disabled={filteredDefaulters.length === 0}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors disabled:opacity-50"
+                disabled={filteredDefaulters.length === 0 || waBulkBusy}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
               >
                 <MessageCircle className="w-4 h-4" />
-                <span>Send WhatsApp to Defaulters</span>
+                <span>
+                  {waBulkBusy
+                    ? 'Sending via WhatsApp API...'
+                    : isWhatsAppApiActive
+                      ? 'Send WhatsApp API to All Defaulters'
+                      : 'Send WhatsApp to Defaulters'}
+                </span>
               </button>
+              {canCollectFee && (
+                <button
+                  type="button"
+                  onClick={handleBulkPaymentLinks}
+                  disabled={filteredDefaulters.length === 0 || bulkPayLinkBusy}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold shadow-xs transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  title="Generate online payment links and send via WhatsApp (auto-marks PAID in ERP once paid)"
+                >
+                  <Link2 className="w-4 h-4" />
+                  <span>
+                    {bulkPayLinkBusy
+                      ? 'Sending Pay Links...'
+                      : isWhatsAppApiActive
+                        ? 'Send Pay Links via WhatsApp'
+                        : 'Send 1st Pay Link'}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
+
+          {waNotice && (
+            <div
+              className={`mt-3 p-2.5 rounded-lg text-xs border ${
+                waNotice.type === 'ok'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-700'
+              }`}
+            >
+              {waNotice.text}
+            </div>
+          )}
 
           {/* Filtering Bar */}
           <div className="mt-4 pt-3 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
@@ -1118,15 +1389,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, data, onNavi
                         {item.mobile && waUrl ? (
                           <button
                             type="button"
+                            disabled={waSendingId === item.student.id}
                             onClick={() => handleSendSingleWhatsApp(item)}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-2xs transition-colors ${
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-2xs transition-colors cursor-pointer disabled:opacity-60 ${
                               isSent
                                 ? 'bg-emerald-50 text-emerald-700 border border-emerald-300'
                                 : 'bg-[#25D366] hover:bg-[#20ba5a] text-white'
                             }`}
-                            title="Click to launch WhatsApp with pre-composed fee overdue reminder"
+                            title={
+                              isWhatsAppApiActive
+                                ? 'Send fee overdue reminder directly via WhatsApp Business API'
+                                : 'Click to launch WhatsApp with pre-composed fee overdue reminder'
+                            }
                           >
-                            {isSent ? (
+                            {waSendingId === item.student.id ? (
+                              <span>Sending...</span>
+                            ) : isSent ? (
                               <>
                                 <Check className="w-3.5 h-3.5 text-emerald-600" />
                                 <span>Sent</span>
@@ -1134,7 +1412,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, data, onNavi
                             ) : (
                               <>
                                 <MessageCircle className="w-3.5 h-3.5" />
-                                <span>WhatsApp</span>
+                                <span>{isWhatsAppApiActive ? 'Send API' : 'WhatsApp'}</span>
                               </>
                             )}
                           </button>
@@ -1143,14 +1421,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, data, onNavi
                         )}
 
                         {canCollectFee && (
-                          <button
-                            type="button"
-                            onClick={() => onNavigate('fees', 'collect')}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-medium"
-                            title="Collect Fee for this student"
-                          >
-                            Collect
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              disabled={payLinkSendingId === item.student.id}
+                              onClick={() => handleSendPaymentLink(item)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-800 text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                              title="Send Online Fee Payment Link via WhatsApp (auto-marks PAID in ERP)"
+                            >
+                              <Link2 className="w-3.5 h-3.5" />
+                              <span>{payLinkSendingId === item.student.id ? 'Creating...' : 'Pay Link'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onNavigate('fees', 'collect')}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-medium"
+                              title="Collect Fee for this student"
+                            >
+                              Collect
+                            </button>
+                          </>
                         )}
                       </div>
                     </td>
@@ -1190,14 +1480,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, data, onNavi
         )}
       </div>
 
-      {/* Parent UPI Payment Modal */}
+      {/* Parent Online Fee Payment Modal */}
       {paymentModalStudent && (
         <ParentOnlinePaymentModal
           student={paymentModalStudent.student}
           pendingAmount={paymentModalStudent.pendingAmount}
           schoolName={schoolName}
+          schoolId={user.schoolId}
           upiId={settings?.upiId || ''}
           phonepeMerchantName={settings?.phonepeMerchantName}
+          paymentGateways={settings?.paymentGateways}
+          token={token}
+          onPaymentSuccess={(nextState) => onStateUpdate?.(nextState)}
           onClose={() => setPaymentModalStudent(null)}
         />
       )}

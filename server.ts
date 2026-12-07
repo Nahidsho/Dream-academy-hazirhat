@@ -25,6 +25,25 @@ import {
 } from './server/db.ts';
 import { runSmartSemanticMatch, type SmartSearchCandidate } from './server/gemini.ts';
 import {
+  GATEWAY_DISPLAY_NAME,
+  getPublicPaymentGatewayInfo,
+  initiateIndianGatewayOrder,
+  mergePaymentGatewaysUpdate,
+  normalizePaymentGatewaysConfig,
+  sanitizeSettingsForClient,
+  verifyGatewayPaymentProof,
+} from './server/payments.ts';
+import {
+  mergeWhatsAppConfigUpdate,
+  normalizeWhatsAppConfig,
+  sendWhatsAppViaApi,
+} from './server/whatsapp.ts';
+import {
+  buildPublicReceiptPdfUrl,
+  generateFeeReceiptPdfBuffer,
+  verifyReceiptPdfToken,
+} from './server/receiptPdf.ts';
+import {
   DEFAULT_PLATFORM_DOMAIN,
   assignSchoolSubdomain,
   calculateSaasFee,
@@ -50,12 +69,17 @@ import {
   type AuthUserPublic,
   type BillingCycle,
   type ErpDatabase,
+  type FeePaymentLinkRecord,
+  type IndianGatewayId,
+  type OnlinePaymentOrderRecord,
   type PermissionKey,
+  type PlayStoreAppConfig,
   type PricingMode,
   type PublicSchoolWebsiteData,
   type SaaSPlan,
   type SchoolSubscriptionMeta,
   type UserRole,
+  type WhatsAppMessageLogRecord,
 } from './src/types/erp.ts';
 
 dotenv.config();
@@ -97,6 +121,103 @@ function verifyToken(token: string): SessionPayload | null {
   } catch {
     return null;
   }
+}
+
+function getRequestOrigin(req: Request): string {
+  const originHeader = String(req.headers.origin || '').trim();
+  if (originHeader && /^https?:\/\//i.test(originHeader)) {
+    return originHeader.replace(/\/+$/, '');
+  }
+  const fwdHost = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000')
+    .split(',')[0]
+    .trim();
+  const fwdProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+    .split(',')[0]
+    .trim();
+  const proto = fwdHost.startsWith('localhost') || fwdHost.startsWith('127.0.0.1') ? 'http' : fwdProto;
+  return `${proto}://${fwdHost}`;
+}
+
+function buildReceiptSmsAndPdfInfo(params: {
+  origin: string;
+  schoolId: string;
+  db: ErpDatabase;
+  receipt: ErpDatabase['FeeCollection'][number];
+  student: ErpDatabase['Students'][number];
+  pendingBalance: number;
+}) {
+  const { origin, schoolId, db, receipt, student, pendingBalance } = params;
+  const pdfUrl = buildPublicReceiptPdfUrl(origin, schoolId, receipt.id, SESSION_SECRET);
+  const dueText =
+    pendingBalance > 0
+      ? `Balance Due: Rs.${pendingBalance.toLocaleString('en-IN')}`
+      : 'Balance Due: Nil (Cleared)';
+  const receiptMsg = [
+    `${db.Settings.schoolName}: Fee Payment Confirmed!`,
+    `Receipt #${receipt.receiptNo} | Date: ${receipt.paymentDate}`,
+    `Student: ${student.name} (${student.className})`,
+    `Paid: Rs.${Number(receipt.amountPaid).toLocaleString('en-IN')} (${receipt.paymentMode})`,
+    dueText,
+    `PDF Receipt: ${pdfUrl}`,
+  ].join('\n');
+  return { pdfUrl, receiptMsg };
+}
+
+function dispatchFeeReceiptWhatsAppBackground(params: {
+  origin: string;
+  schoolId: string;
+  db: ErpDatabase;
+  receipt: ErpDatabase['FeeCollection'][number];
+  student: ErpDatabase['Students'][number];
+  pendingBalance: number;
+  actorName: string;
+}) {
+  const { pdfUrl, receiptMsg } = buildReceiptSmsAndPdfInfo(params);
+  const waCfg = normalizeWhatsAppConfig(params.db.Settings);
+  if (!waCfg.enabled || !waCfg.autoSendFeeReceipt || !params.student.mobile) {
+    return { pdfUrl, receiptMsg, scheduledApiSend: false };
+  }
+  const { schoolId, receipt, student, actorName, db } = params;
+  const settingsCopy = db.Settings;
+  void (async () => {
+    const result = await sendWhatsAppViaApi({
+      settings: settingsCopy,
+      mobile: student.mobile,
+      message: receiptMsg,
+      recipientName: student.fatherName || student.name,
+      category: 'Fee Receipt',
+      templateParams: [
+        student.name,
+        String(receipt.receiptNo),
+        `Rs.${receipt.amountPaid}`,
+        pdfUrl,
+      ],
+      documentUrl: pdfUrl,
+      documentFilename: `Fee-Receipt-${receipt.receiptNo}.pdf`,
+    });
+    try {
+      const freshDb = loadDatabase(schoolId);
+      const feeLog: WhatsAppMessageLogRecord = {
+        id: generateId('WA'),
+        timestamp: new Date().toISOString(),
+        recipientName: student.name,
+        mobile: result.normalizedMobile || student.mobile,
+        category: 'Fee Receipt',
+        provider: waCfg.provider,
+        messagePreview: receiptMsg.slice(0, 140),
+        documentUrl: pdfUrl,
+        status: result.ok ? 'Sent' : 'Failed',
+        providerMessageId: result.providerMessageId,
+        errorMessage: result.error,
+        sentBy: actorName,
+      };
+      freshDb.WhatsAppLogs = [feeLog, ...(freshDb.WhatsAppLogs || [])].slice(0, 250);
+      saveDatabase(freshDb, schoolId);
+    } catch {
+      // ignore background log failure
+    }
+  })();
+  return { pdfUrl, receiptMsg, scheduledApiSend: true };
 }
 
 function sanitizeUser(
@@ -166,8 +287,13 @@ function scopeDatabaseForUser(db: ErpDatabase, user: AuthUserPublic): Partial<Er
         username: log.username || actor?.username || log.userId,
       };
     });
+    const safeSettings = sanitizeSettingsForClient(db.Settings);
     return {
       ...db,
+      Settings: safeSettings,
+      OnlinePaymentOrders: db.OnlinePaymentOrders || [],
+      FeePaymentLinks: (db.FeePaymentLinks || []).slice(0, 200),
+      WhatsAppLogs: (db.WhatsAppLogs || []).slice(0, 120),
       AuditLog: enrichedAudit,
       DeletedRecords: db.DeletedRecords || [],
       Users: visibleUsers.map((u) => ({
@@ -184,7 +310,7 @@ function scopeDatabaseForUser(db: ErpDatabase, user: AuthUserPublic): Partial<Er
     const feeSummaries = db.Students.map((s) => computeStudentFeeSummary(db, s));
     return {
       Dashboard: db.Dashboard,
-      Settings: db.Settings,
+      Settings: sanitizeSettingsForClient(db.Settings),
       Classes: db.Classes,
       Sections: db.Sections,
       Subjects: db.Subjects,
@@ -214,7 +340,7 @@ function scopeDatabaseForUser(db: ErpDatabase, user: AuthUserPublic): Partial<Er
     const myStudents = db.Students.filter((s) => childIds.has(s.id));
     return {
       Dashboard: db.Dashboard,
-      Settings: db.Settings,
+      Settings: sanitizeSettingsForClient(db.Settings),
       Classes: db.Classes,
       Sections: db.Sections,
       Subjects: db.Subjects,
@@ -228,6 +354,9 @@ function scopeDatabaseForUser(db: ErpDatabase, user: AuthUserPublic): Partial<Er
       FeeCollection: db.FeeCollection.filter((c) => childIds.has(c.studentId)),
       FeeLedger: db.FeeLedger.filter((l) => childIds.has(l.studentId)),
       Discounts: db.Discounts.filter((d) => childIds.has(d.studentId)),
+      OnlinePaymentOrders: (db.OnlinePaymentOrders || []).filter(
+        (o) => o.studentId && childIds.has(o.studentId)
+      ),
       StudentAttendance: db.StudentAttendance.filter((a) => childIds.has(a.studentId)),
       Examinations: db.Examinations,
       ExamSchedules: db.ExamSchedules || [],
@@ -245,7 +374,7 @@ function scopeDatabaseForUser(db: ErpDatabase, user: AuthUserPublic): Partial<Er
   const myIds = new Set(myStudent.map((s) => s.id));
   return {
     Dashboard: db.Dashboard,
-    Settings: db.Settings,
+    Settings: sanitizeSettingsForClient(db.Settings),
     Classes: db.Classes,
     Sections: db.Sections,
     Subjects: db.Subjects,
@@ -258,6 +387,9 @@ function scopeDatabaseForUser(db: ErpDatabase, user: AuthUserPublic): Partial<Er
     FeeCollection: db.FeeCollection.filter((c) => myIds.has(c.studentId)),
     FeeLedger: db.FeeLedger.filter((l) => myIds.has(l.studentId)),
     Discounts: db.Discounts.filter((d) => myIds.has(d.studentId)),
+    OnlinePaymentOrders: (db.OnlinePaymentOrders || []).filter(
+      (o) => o.studentId && myIds.has(o.studentId)
+    ),
     StudentAttendance: db.StudentAttendance.filter((a) => myIds.has(a.studentId)),
     Examinations: db.Examinations,
     ExamSchedules: db.ExamSchedules || [],
@@ -846,6 +978,7 @@ async function startServer() {
         phonepeNumber: db.Settings.phonepeNumber || db.Settings.phone,
         admissionEnquiryFee: typeof db.Settings.admissionEnquiryFee === 'number' ? db.Settings.admissionEnquiryFee : 200,
         enableEnquiryPayment: db.Settings.enableEnquiryPayment !== false,
+        paymentGateways: getPublicPaymentGatewayInfo(db.Settings),
         stats: {
           totalStudents: activeStudents.length,
           totalTeachers: activeTeachers.length,
@@ -877,9 +1010,18 @@ async function startServer() {
         address?: string;
         previousSchool?: string;
         notes?: string;
-        paymentMode?: 'PhonePe' | 'UPI' | 'Pay at School';
+        paymentMode?:
+          | 'Razorpay'
+          | 'PhonePe PG'
+          | 'Cashfree'
+          | 'Paytm'
+          | 'PhonePe'
+          | 'UPI'
+          | 'Pay at School';
         paymentAmount?: number;
         transactionRef?: string;
+        gatewayOrderId?: string;
+        gatewayPaymentId?: string;
         paymentStatus?: 'Unpaid' | 'Paid' | 'Free';
       };
       const targetSchool = findSchoolByIdOrCode(reg, String(body.schoolId || '')) || reg.Schools[0];
@@ -912,11 +1054,33 @@ async function startServer() {
       const db = loadDatabase(targetSchoolId);
       const list = db.AdmissionEnquiries || [];
       const seq = String(list.length + 1).padStart(3, '0');
-      
-      const paymentMode = body.paymentMode || (body.transactionRef ? 'PhonePe' : 'Pay at School');
-      const paymentAmount = typeof body.paymentAmount === 'number' ? body.paymentAmount : 200;
-      const paymentStatus = body.paymentStatus || (body.transactionRef ? 'Paid' : 'Unpaid');
+
+      const configuredEnquiryFee =
+        typeof db.Settings.admissionEnquiryFee === 'number' ? db.Settings.admissionEnquiryFee : 200;
+      const gwCfg = normalizePaymentGatewaysConfig(db.Settings);
+      const enquiryPaymentEnabled = gwCfg.enableEnquiryPayment && configuredEnquiryFee > 0;
       const transactionRef = String(body.transactionRef || '').trim();
+      const gatewayOrderId = String(body.gatewayOrderId || '').trim();
+      const verifiedOrder = gatewayOrderId
+        ? (db.OnlinePaymentOrders || []).find(
+            (o) =>
+              (o.orderId === gatewayOrderId || o.gatewayOrderId === gatewayOrderId) &&
+              o.purpose === 'admission_enquiry' &&
+              o.status === 'paid'
+          )
+        : undefined;
+
+      const paymentAmount = enquiryPaymentEnabled ? configuredEnquiryFee : 0;
+      const paymentStatus: AdmissionEnquiryRecord['paymentStatus'] = !enquiryPaymentEnabled
+        ? 'Free'
+        : verifiedOrder || transactionRef
+          ? 'Paid'
+          : 'Unpaid';
+      const paymentMode: AdmissionEnquiryRecord['paymentMode'] = !enquiryPaymentEnabled
+        ? 'Pay at School'
+        : verifiedOrder
+          ? GATEWAY_DISPLAY_NAME[verifiedOrder.gateway]
+          : body.paymentMode || (transactionRef ? 'PhonePe' : 'Pay at School');
 
       const enquiry: AdmissionEnquiryRecord = {
         id: generateId('ENQ'),
@@ -932,7 +1096,12 @@ async function startServer() {
         paymentMode,
         paymentAmount,
         paymentStatus,
-        transactionRef,
+        gatewayOrderId: verifiedOrder?.gatewayOrderId || verifiedOrder?.orderId || undefined,
+        gatewayPaymentId:
+          verifiedOrder?.gatewayPaymentId ||
+          String(body.gatewayPaymentId || '').trim() ||
+          undefined,
+        transactionRef: transactionRef || verifiedOrder?.gatewayPaymentId || '',
         paymentDate: paymentStatus === 'Paid' ? new Date().toISOString() : undefined,
         createdAt: new Date().toISOString(),
       };
@@ -943,7 +1112,7 @@ async function startServer() {
         'public',
         'ADMISSION_ENQUIRY',
         'Admissions',
-        `Online admission enquiry ${enquiry.enquiryNo} received for ${studentName} (${className}) · Payment: ${paymentStatus} via ${paymentMode}${transactionRef ? ` (Ref: ${transactionRef})` : ''}`
+        `Online admission enquiry ${enquiry.enquiryNo} received for ${studentName} (${className}) · Payment: ${paymentStatus} via ${paymentMode}${enquiry.transactionRef ? ` (Ref: ${enquiry.transactionRef})` : ''}`
       );
       saveDatabase(db, targetSchoolId);
       res.status(201).json({ enquiry });
@@ -1725,6 +1894,159 @@ async function startServer() {
     }
   });
 
+  const escapeHtml = (input: unknown): string =>
+    String(input ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const sanitizePackageName = (raw: unknown, fallback: string): string => {
+    const cleaned = String(raw || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._]/g, '')
+      .replace(/\.{2,}/g, '.')
+      .replace(/^\.+|\.+$/g, '');
+    if (/^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/.test(cleaned)) {
+      return cleaned;
+    }
+    return fallback;
+  };
+
+  const sanitizeSha256Fingerprint = (raw: unknown): string => {
+    const cleaned = String(raw || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^0-9A-F:]/g, '');
+    if (/^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(cleaned)) {
+      return cleaned;
+    }
+    const hexOnly = cleaned.replace(/:/g, '');
+    if (/^[0-9A-F]{64}$/.test(hexOnly)) {
+      return hexOnly.match(/.{2}/g)?.join(':') || '';
+    }
+    return '';
+  };
+
+  const sanitizePublicHttpUrl = (raw: unknown): string => {
+    const val = String(raw || '').trim();
+    if (!val) return '';
+    try {
+      const parsed = new URL(val);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.toString();
+      }
+      return '';
+    } catch {
+      return '';
+    }
+  };
+
+  const sanitizeHexColor = (raw: unknown, fallback: string): string => {
+    const val = String(raw || '').trim();
+    return /^#[0-9a-fA-F]{6}$/.test(val) ? val : fallback;
+  };
+
+  const sanitizeRelativeStartUrl = (raw: unknown, fallback: string): string => {
+    const val = String(raw || '').trim();
+    if (!val || !val.startsWith('/') || val.startsWith('//')) return fallback;
+    return val.slice(0, 240);
+  };
+
+  const buildDefaultSchoolPlayStoreApp = (
+    school: { id: string; code: string; subdomain?: string; name: string },
+    targetRole: 'parent' | 'teacher' | 'all'
+  ): PlayStoreAppConfig => {
+    const slug = (school.subdomain || school.code || 'school').toLowerCase();
+    const pkgSlug = slug.replace(/[^a-z0-9]/g, '') || 'schoolerp';
+    const roleSuffix = targetRole === 'all' ? 'schoolerp' : targetRole;
+    const defaultStart =
+      targetRole === 'all'
+        ? `/?school=${encodeURIComponent(slug)}`
+        : `/?school=${encodeURIComponent(slug)}&role=${targetRole}&portal=login`;
+
+    const defaultShortDesc =
+      targetRole === 'parent'
+        ? 'Check attendance, exam marks & pay school fees online via UPI.'
+        : targetRole === 'teacher'
+        ? 'Mark class attendance, enter exam marks & manage class notices.'
+        : 'Complete school management, parent, teacher & fee ERP portal.';
+
+    const defaultFullDesc =
+      targetRole === 'parent'
+        ? `Official Parent & Student Mobile App for ${school.name}. Track daily attendance, download exam report cards & admit cards, receive school notices, and pay monthly or admission fees securely online.`
+        : targetRole === 'teacher'
+        ? `Official Teacher & Staff App for ${school.name}. Take student attendance in seconds, enter subject-wise exam marks, view class directories, check salary slips, and publish parent notices.`
+        : `Unified School ERP Mobile App for ${school.name}. Instant access for School Admins, Teachers, Parents, and Students.`;
+
+    return {
+      id: `${school.id}-${targetRole}`,
+      targetRole,
+      schoolId: school.id,
+      appName:
+        targetRole === 'parent'
+          ? `${school.name} Parent App`
+          : targetRole === 'teacher'
+          ? `${school.name} Teacher App`
+          : `${school.name} ERP`,
+      shortName:
+        targetRole === 'parent'
+          ? 'Parent App'
+          : targetRole === 'teacher'
+          ? 'Teacher App'
+          : 'School ERP',
+      packageName: `com.${pkgSlug}.${roleSuffix}`,
+      startUrl: defaultStart,
+      themeColor: targetRole === 'parent' ? '#1e3a8a' : targetRole === 'teacher' ? '#0f766e' : '#1e293b',
+      backgroundColor: '#f8fafc',
+      versionName: '1.0.0',
+      versionCode: 1,
+      sha256Fingerprints: [],
+      shortDescription: defaultShortDesc.slice(0, 80),
+      fullDescription: defaultFullDesc,
+      publishStatus: 'Draft',
+      playStoreUrl: '',
+      privacyPolicyUrl: `/api/public/privacy-policy?school=${encodeURIComponent(slug)}`,
+      lastUpdated: new Date().toISOString(),
+    };
+  };
+
+  const buildAssetLinksEntries = (configs: PlayStoreAppConfig[]) => {
+    const byPkg = new Map<string, Set<string>>();
+    for (const cfg of configs) {
+      const pkg = sanitizePackageName(cfg.packageName, '');
+      if (!pkg) continue;
+      const fps = (cfg.sha256Fingerprints || [])
+        .map((fp) => sanitizeSha256Fingerprint(fp))
+        .filter(Boolean);
+      if (fps.length === 0) continue;
+      if (!byPkg.has(pkg)) byPkg.set(pkg, new Set<string>());
+      const set = byPkg.get(pkg)!;
+      for (const fp of fps) set.add(fp);
+    }
+    const entries: Array<{
+      relation: string[];
+      target: {
+        namespace: string;
+        package_name: string;
+        sha256_cert_fingerprints: string[];
+      };
+    }> = [];
+    for (const [pkg, fps] of byPkg.entries()) {
+      entries.push({
+        relation: ['delegate_permission/common.handle_all_urls'],
+        target: {
+          namespace: 'android_app',
+          package_name: pkg,
+          sha256_cert_fingerprints: Array.from(fps),
+        },
+      });
+    }
+    return entries;
+  };
+
   // Super Admin: Get Play Store Configs
   app.get('/api/super-admin/playstore-config', requireAuth, requireSuperAdmin, (_req, res) => {
     try {
@@ -1738,26 +2060,79 @@ async function startServer() {
   // Super Admin: Save Play Store Configs & Generate assetlinks.json
   app.put('/api/super-admin/playstore-config', requireAuth, requireSuperAdmin, (req, res) => {
     try {
-      const { configs } = req.body as { configs?: any[] };
-      const reg = loadSaasRegistry();
-      reg.playStoreConfigs = configs || [];
-      saveSaasRegistry(reg);
-
-      // Automatically generate public /.well-known/assetlinks.json for Digital Asset Links verification
-      const assetLinksList: any[] = [];
-      for (const cfg of reg.playStoreConfigs) {
-        if (cfg.packageName && cfg.sha256Fingerprints && cfg.sha256Fingerprints.length > 0) {
-          assetLinksList.push({
-            relation: ['delegate_permission/common.handle_all_urls'],
-            target: {
-              namespace: 'android_app',
-              package_name: cfg.packageName,
-              sha256_cert_fingerprints: cfg.sha256Fingerprints.filter(Boolean),
-            },
-          });
-        }
+      const { configs } = req.body as { configs?: PlayStoreAppConfig[] };
+      if (!Array.isArray(configs)) {
+        res.status(400).json({ error: 'configs must be an array.' });
+        return;
       }
 
+      const reg = loadSaasRegistry();
+      const validRoles = new Set(['parent', 'teacher', 'all']);
+      const validStatuses = new Set(['Draft', 'Testing', 'In Review', 'Published']);
+      const nowIso = new Date().toISOString();
+
+      const sanitized: PlayStoreAppConfig[] = configs.map((raw, idx) => {
+        const targetRole: 'parent' | 'teacher' | 'all' = validRoles.has(String(raw.targetRole))
+          ? (raw.targetRole as 'parent' | 'teacher' | 'all')
+          : 'parent';
+        const schoolId = String(raw.schoolId || reg.Schools[0]?.id || DEFAULT_SCHOOL_ID).trim();
+        const school = reg.Schools.find((s) => s.id === schoolId) || reg.Schools[0];
+        const fallback = school
+          ? buildDefaultSchoolPlayStoreApp(school, targetRole)
+          : {
+              id: `app-${idx}`,
+              targetRole,
+              schoolId,
+              appName: 'School ERP App',
+              shortName: 'School App',
+              packageName: `com.schoolerp.${targetRole}`,
+              startUrl: targetRole === 'all' ? '/' : `/?role=${targetRole}&portal=login`,
+              themeColor: '#1e3a8a',
+              backgroundColor: '#f8fafc',
+              versionName: '1.0.0',
+              versionCode: 1,
+              sha256Fingerprints: [],
+            };
+
+        const fps = Array.isArray(raw.sha256Fingerprints)
+          ? raw.sha256Fingerprints
+              .map((fp) => sanitizeSha256Fingerprint(fp))
+              .filter(Boolean)
+          : [];
+
+        const publishStatus = validStatuses.has(String(raw.publishStatus))
+          ? (raw.publishStatus as PlayStoreAppConfig['publishStatus'])
+          : 'Draft';
+
+        return {
+          id: String(raw.id || `${schoolId}-${targetRole}`).slice(0, 64),
+          targetRole,
+          schoolId,
+          appName: String(raw.appName || fallback.appName).trim().slice(0, 50) || fallback.appName,
+          shortName: String(raw.shortName || fallback.shortName).trim().slice(0, 15) || fallback.shortName,
+          packageName: sanitizePackageName(raw.packageName, fallback.packageName),
+          startUrl: sanitizeRelativeStartUrl(raw.startUrl, fallback.startUrl),
+          themeColor: sanitizeHexColor(raw.themeColor, fallback.themeColor),
+          backgroundColor: sanitizeHexColor(raw.backgroundColor, fallback.backgroundColor),
+          versionName: String(raw.versionName || '1.0.0').trim().slice(0, 24) || '1.0.0',
+          versionCode: Math.max(1, Math.min(9999999, Math.trunc(Number(raw.versionCode) || 1))),
+          sha256Fingerprints: Array.from(new Set(fps)),
+          shortDescription: String(raw.shortDescription ?? fallback.shortDescription ?? '').trim().slice(0, 80),
+          fullDescription: String(raw.fullDescription ?? fallback.fullDescription ?? '').trim().slice(0, 4000),
+          playStoreUrl: sanitizePublicHttpUrl(raw.playStoreUrl),
+          publishStatus,
+          privacyPolicyUrl:
+            String(raw.privacyPolicyUrl || '').trim().startsWith('/')
+              ? sanitizeRelativeStartUrl(raw.privacyPolicyUrl, `/api/public/privacy-policy?school=${encodeURIComponent(school?.subdomain || school?.code || schoolId)}`)
+              : sanitizePublicHttpUrl(raw.privacyPolicyUrl) || `/api/public/privacy-policy?school=${encodeURIComponent(school?.subdomain || school?.code || schoolId)}`,
+          lastUpdated: nowIso,
+        };
+      });
+
+      reg.playStoreConfigs = sanitized;
+      saveSaasRegistry(reg);
+
+      const assetLinksList = buildAssetLinksEntries(sanitized);
       const wellKnownDir = path.resolve(process.cwd(), 'public', '.well-known');
       if (!fs.existsSync(wellKnownDir)) {
         fs.mkdirSync(wellKnownDir, { recursive: true });
@@ -1768,9 +2143,296 @@ async function startServer() {
         'utf8'
       );
 
-      res.json({ success: true, configs: reg.playStoreConfigs });
+      res.json({ success: true, configs: reg.playStoreConfigs, assetLinksCount: assetLinksList.length });
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save play store configs.' });
+    }
+  });
+
+  // Live Google Digital Asset Links endpoint (always up-to-date in dev & production)
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    try {
+      const reg = loadSaasRegistry();
+      const entries = buildAssetLinksEntries(reg.playStoreConfigs || []);
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Cache-Control', 'no-cache');
+      if (entries.length > 0) {
+        res.json(entries);
+        return;
+      }
+      const fallbackPath = path.resolve(process.cwd(), 'public', '.well-known', 'assetlinks.json');
+      if (fs.existsSync(fallbackPath)) {
+        res.sendFile(fallbackPath);
+        return;
+      }
+      res.json([]);
+    } catch {
+      res.json([]);
+    }
+  });
+
+  // Dynamic role- and tenant-specific Web App Manifest (for Bubblewrap / Play Store TWA & PWA install)
+  app.get('/api/apps/:schoolCode/:role/manifest.webmanifest', (req, res) => {
+    try {
+      const rawRole = String(req.params.role || '').trim().toLowerCase();
+      if (rawRole !== 'parent' && rawRole !== 'teacher' && rawRole !== 'all') {
+        res.status(400).json({ error: 'Role must be parent, teacher, or all.' });
+        return;
+      }
+      const reg = loadSaasRegistry();
+      const school =
+        findSchoolByIdOrCode(reg, String(req.params.schoolCode || '')) || reg.Schools[0];
+      if (!school) {
+        res.status(404).json({ error: 'School not found.' });
+        return;
+      }
+      const saved = (reg.playStoreConfigs || []).find(
+        (c) => (c.schoolId === school.id || c.schoolId === school.code) && c.targetRole === rawRole
+      );
+      const cfg = saved || buildDefaultSchoolPlayStoreApp(school, rawRole);
+      const slug = school.subdomain || school.code || school.id;
+      const tenantDb = loadDatabase(school.id);
+      const iconVer = encodeURIComponent(tenantDb.Settings.lastSyncAt || '1');
+      const icon192Path = `/api/apps/${encodeURIComponent(slug)}/icon-192.png?v=${iconVer}`;
+      const icon512Path = `/api/apps/${encodeURIComponent(slug)}/icon-512.png?v=${iconVer}`;
+
+      const shortcuts =
+        rawRole === 'parent'
+          ? [
+              {
+                name: 'Check Attendance',
+                short_name: 'Attendance',
+                url: `/?school=${encodeURIComponent(slug)}&role=parent&portal=login`,
+                icons: [{ src: icon192Path, sizes: '192x192' }],
+              },
+              {
+                name: 'Pay School Fees',
+                short_name: 'Pay Fee',
+                url: `/?school=${encodeURIComponent(slug)}&role=parent&portal=login`,
+                icons: [{ src: icon192Path, sizes: '192x192' }],
+              },
+            ]
+          : rawRole === 'teacher'
+          ? [
+              {
+                name: 'Take Attendance',
+                short_name: 'Attendance',
+                url: `/?school=${encodeURIComponent(slug)}&role=teacher&portal=login`,
+                icons: [{ src: icon192Path, sizes: '192x192' }],
+              },
+              {
+                name: 'Submit Exam Marks',
+                short_name: 'Marks',
+                url: `/?school=${encodeURIComponent(slug)}&role=teacher&portal=login`,
+                icons: [{ src: icon192Path, sizes: '192x192' }],
+              },
+            ]
+          : [
+              {
+                name: 'Parent Portal',
+                short_name: 'Parent',
+                url: `/?school=${encodeURIComponent(slug)}&role=parent&portal=login`,
+                icons: [{ src: icon192Path, sizes: '192x192' }],
+              },
+              {
+                name: 'Teacher Portal',
+                short_name: 'Teacher',
+                url: `/?school=${encodeURIComponent(slug)}&role=teacher&portal=login`,
+                icons: [{ src: icon192Path, sizes: '192x192' }],
+              },
+            ];
+
+      res.setHeader('Content-Type', 'application/manifest+json');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.json({
+        id: cfg.packageName,
+        name: cfg.appName,
+        short_name: cfg.shortName,
+        description: cfg.shortDescription || `${school.name} Official Mobile Application`,
+        start_url: cfg.startUrl,
+        scope: '/',
+        display: 'standalone',
+        orientation: 'portrait',
+        theme_color: cfg.themeColor,
+        background_color: cfg.backgroundColor,
+        categories: ['education'],
+        icons: [
+          { src: icon192Path, sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: icon512Path, sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: icon512Path, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        ],
+        shortcuts,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to generate manifest.' });
+    }
+  });
+
+  // Serve School's Custom App Icon PNG (with fallback to default PWA PNGs)
+  const serveSchoolAppIcon = (req: Request, res: Response, defaultFile: string) => {
+    try {
+      const reg = loadSaasRegistry();
+      const school =
+        findSchoolByIdOrCode(reg, String(req.params.schoolCode || '')) || reg.Schools[0];
+      if (school) {
+        const tenantDb = loadDatabase(school.id);
+        const candidate = String(
+          tenantDb.Settings.appIconImage || tenantDb.Settings.smallTitleImage || ''
+        ).trim();
+        const dataMatch = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/i.exec(
+          candidate
+        );
+        if (dataMatch) {
+          const mime = dataMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataMatch[1].toLowerCase();
+          const buf = Buffer.from(dataMatch[2], 'base64');
+          res.setHeader('Content-Type', mime);
+          res.setHeader('Cache-Control', 'public, max-age=60');
+          res.send(buf);
+          return;
+        }
+      }
+      const fallbackPath = path.resolve(process.cwd(), 'public', defaultFile);
+      if (fs.existsSync(fallbackPath)) {
+        res.setHeader('Cache-Control', 'public, max-age=60');
+        res.sendFile(fallbackPath);
+        return;
+      }
+      res.status(404).end();
+    } catch {
+      res.status(500).end();
+    }
+  };
+
+  app.get('/api/apps/:schoolCode/icon-192.png', (req, res) => {
+    serveSchoolAppIcon(req, res, 'pwa-192x192.png');
+  });
+
+  app.get('/api/apps/:schoolCode/icon-512.png', (req, res) => {
+    serveSchoolAppIcon(req, res, 'pwa-512x512.png');
+  });
+
+  app.get('/api/apps/:schoolCode/icon.png', (req, res) => {
+    serveSchoolAppIcon(req, res, 'pwa-512x512.png');
+  });
+
+  // Public/School Play Store Distribution Status (non-sensitive store metadata for School Admins & Parents)
+  app.get('/api/apps/playstore-status', (req, res) => {
+    try {
+      const reg = loadSaasRegistry();
+      const requested = typeof req.query.school === 'string' ? req.query.school : undefined;
+      const school = resolveSchoolFromRequest(reg, {
+        explicitIdentifier: requested,
+        hostHeader: typeof req.headers.host === 'string' ? req.headers.host : undefined,
+      }) || reg.Schools[0];
+
+      if (!school) {
+        res.status(404).json({ error: 'School not found.' });
+        return;
+      }
+
+      const slug = school.subdomain || school.code || school.id;
+      const tenantDb = loadDatabase(school.id);
+      const iconVer = encodeURIComponent(tenantDb.Settings.lastSyncAt || '1');
+      const appIconUrl = `/api/apps/${encodeURIComponent(slug)}/icon-512.png?v=${iconVer}`;
+      const hasCustomAppIcon = Boolean(tenantDb.Settings.appIconImage);
+
+      const getAppMeta = (role: 'parent' | 'teacher' | 'all') => {
+        const saved = (reg.playStoreConfigs || []).find(
+          (c) => (c.schoolId === school.id || c.schoolId === school.code) && c.targetRole === role
+        );
+        const cfg = saved || buildDefaultSchoolPlayStoreApp(school, role);
+        return {
+          targetRole: role,
+          configuredBySuperAdmin: Boolean(saved),
+          appName: cfg.appName,
+          shortName: cfg.shortName,
+          packageName: cfg.packageName,
+          startUrl: cfg.startUrl,
+          manifestUrl: `/api/apps/${encodeURIComponent(slug)}/${role}/manifest.webmanifest`,
+          privacyPolicyUrl: `/api/public/privacy-policy?school=${encodeURIComponent(slug)}`,
+          appIconUrl,
+          publishStatus: cfg.publishStatus || 'Draft',
+          playStoreUrl: sanitizePublicHttpUrl(cfg.playStoreUrl),
+          versionName: cfg.versionName,
+          versionCode: cfg.versionCode,
+          hasFingerprint: (cfg.sha256Fingerprints || []).length > 0,
+        };
+      };
+
+      res.json({
+        schoolId: school.id,
+        schoolCode: school.code,
+        subdomain: slug,
+        schoolName: school.name,
+        appIconUrl,
+        hasCustomAppIcon,
+        apps: {
+          parent: getAppMeta('parent'),
+          teacher: getAppMeta('teacher'),
+          all: getAppMeta('all'),
+        },
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to load app status.' });
+    }
+  });
+
+  // Google Play Console Required Privacy Policy HTML Page (per-school customized & XSS-escaped)
+  app.get('/api/public/privacy-policy', (req, res) => {
+    try {
+      const reg = loadSaasRegistry();
+      const requested = typeof req.query.school === 'string' ? req.query.school : undefined;
+      const school = resolveSchoolFromRequest(reg, {
+        explicitIdentifier: requested,
+        hostHeader: typeof req.headers.host === 'string' ? req.headers.host : undefined,
+      }) || reg.Schools[0];
+
+      const schoolName = escapeHtml(school?.name || reg.platformName || 'EduCloud School ERP');
+      const schoolAddress = escapeHtml(school?.address || 'Campus Administration Office');
+      const contactEmail = escapeHtml(school?.email || reg.supportEmail || 'support@educlouderp.in');
+      const contactPhone = escapeHtml(school?.phone || reg.supportPhone || '');
+      const updatedYear = new Date().getFullYear();
+
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — ${schoolName} Mobile Apps</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; line-height: 1.6; color: #1e293b; background: #f8fafc; margin: 0; padding: 24px 16px; }
+    .container { max-width: 780px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 32px; }
+    h1 { font-size: 24px; margin: 0 0 8px; color: #0f172a; }
+    h2 { font-size: 17px; margin: 24px 0 8px; color: #0f172a; }
+    p, li { font-size: 14px; color: #334155; }
+    .meta { font-size: 13px; color: #64748b; border-bottom: 1px solid #e2e8f0; padding-bottom: 16px; margin-bottom: 20px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Privacy Policy</h1>
+    <div class="meta">Official Parent App &amp; Teacher App — <strong>${schoolName}</strong> (${updatedYear})</div>
+    <p>This Privacy Policy describes how <strong>${schoolName}</strong> collects, uses, and safeguards academic and administrative information through its Parent Portal, Teacher &amp; Staff App, and School ERP applications.</p>
+    <h2>1. Information Collected</h2>
+    <ul>
+      <li>Student and parent identification details provided during school admission (name, class, roll number, guardian contact number).</li>
+      <li>Daily attendance records, exam marks, report cards, and official school notices.</li>
+      <li>Staff &amp; teacher account details authorized by the school administration.</li>
+    </ul>
+    <h2>2. Online Fee Payments Security</h2>
+    <p>Online fee payments (via Razorpay, PhonePe PG, Cashfree, Paytm, or UPI) are processed through encrypted payment gateway partners. The school application does not store UPI PINs, banking passwords, or credit/debit card numbers.</p>
+    <h2>3. Notifications &amp; Offline Sync</h2>
+    <p>With user permission, push notifications are delivered for fee reminders, attendance updates, and urgent notices. Cached views support offline read access on mobile devices.</p>
+    <h2>4. Data Sharing &amp; Children's Privacy</h2>
+    <p>Student records are accessible solely to verified school administrators, authorized teachers, and the student's registered parents/guardians. Data is never sold or shared with third-party advertisers.</p>
+    <h2>5. Contact School Administration</h2>
+    <p><strong>${schoolName}</strong><br />${schoolAddress}<br />Email: ${contactEmail}${contactPhone ? `<br />Phone: ${contactPhone}` : ''}</p>
+  </div>
+</body>
+</html>`);
+    } catch {
+      res.status(500).send('Unable to load privacy policy.');
     }
   });
 
@@ -3310,7 +3972,26 @@ async function startServer() {
       `Issued ${receiptNo} for ${student.name} (${monthLabel}, Rs. ${amount})`
     );
     saveDatabase(db);
-    res.status(201).json({ receipt: record, state: scopeDatabaseForUser(db, req.authUser!) });
+
+    const targetSchoolId = req.authUser?.schoolId || DEFAULT_SCHOOL_ID;
+    const summaryAfter = computeStudentFeeSummary(db, student);
+    const { pdfUrl, receiptMsg, scheduledApiSend } = dispatchFeeReceiptWhatsAppBackground({
+      origin: getRequestOrigin(req),
+      schoolId: targetSchoolId,
+      db,
+      receipt: record,
+      student,
+      pendingBalance: summaryAfter.pendingAmount,
+      actorName: req.authUser!.displayName,
+    });
+
+    res.status(201).json({
+      receipt: record,
+      pdfUrl,
+      whatsappText: receiptMsg,
+      whatsappApiScheduled: scheduledApiSend,
+      state: scopeDatabaseForUser(db, req.authUser!),
+    });
   });
 
   app.delete('/api/fees/collection/:id', requireAuth, requirePermission('fees_delete'), (req: AuthedRequest, res) => {
@@ -3578,6 +4259,56 @@ async function startServer() {
       `Marked attendance for ${className} on ${date} (${records.length} students)`
     );
     saveDatabase(db);
+
+    // Auto-dispatch WhatsApp API Absent Alert for absent students when enabled
+    const waAttCfg = normalizeWhatsAppConfig(db.Settings);
+    if (waAttCfg.enabled && waAttCfg.autoSendAbsentAlert) {
+      const absentStudents = records
+        .filter((r) => r.status === 'Absent')
+        .map((r) => db.Students.find((s) => s.id === r.studentId))
+        .filter((s): s is NonNullable<typeof s> => Boolean(s && s.mobile));
+      if (absentStudents.length > 0) {
+        const targetSchoolId = req.authUser?.schoolId || DEFAULT_SCHOOL_ID;
+        const actorName = req.authUser!.displayName;
+        void (async () => {
+          const logsToAdd: WhatsAppMessageLogRecord[] = [];
+          for (const stu of absentStudents.slice(0, 40)) {
+            const alertMsg = `${db.Settings.schoolName} Attendance Alert: Dear ${stu.fatherName || 'Parent'}, your ward ${stu.name} (${stu.className}) is marked ABSENT today (${date}).`;
+            const resWa = await sendWhatsAppViaApi({
+              settings: db.Settings,
+              mobile: stu.mobile,
+              message: alertMsg,
+              recipientName: stu.fatherName || stu.name,
+              category: 'Attendance',
+              templateParams: [stu.name, stu.className, date],
+            });
+            logsToAdd.push({
+              id: generateId('WA'),
+              timestamp: new Date().toISOString(),
+              recipientName: stu.name,
+              mobile: resWa.normalizedMobile || stu.mobile,
+              category: 'Attendance',
+              provider: waAttCfg.provider,
+              messagePreview: alertMsg.slice(0, 140),
+              status: resWa.ok ? 'Sent' : 'Failed',
+              providerMessageId: resWa.providerMessageId,
+              errorMessage: resWa.error,
+              sentBy: actorName,
+            });
+          }
+          if (logsToAdd.length > 0) {
+            try {
+              const freshDb = loadDatabase(targetSchoolId);
+              freshDb.WhatsAppLogs = [...logsToAdd, ...(freshDb.WhatsAppLogs || [])].slice(0, 250);
+              saveDatabase(freshDb, targetSchoolId);
+            } catch {
+              // ignore background log failure
+            }
+          }
+        })();
+      }
+    }
+
     res.json({ state: scopeDatabaseForUser(db, req.authUser!) });
   });
 
@@ -5171,6 +5902,14 @@ async function startServer() {
     if (body.smallTitleImage !== undefined) {
       db.Settings.smallTitleImage = String(body.smallTitleImage).trim();
     }
+    if (body.appIconImage !== undefined) {
+      const val = String(body.appIconImage).trim();
+      if (!val) {
+        db.Settings.appIconImage = '';
+      } else if (/^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(val) || /^https?:\/\//i.test(val)) {
+        db.Settings.appIconImage = val;
+      }
+    }
 
     appendAudit(db, req.authUser!.id, req.authUser!.role, 'UPDATE_SETTINGS', 'Settings', 'Updated school settings.');
     saveDatabase(db);
@@ -5178,37 +5917,1683 @@ async function startServer() {
     res.json({ state: scopeDatabaseForUser(db, req.authUser!) });
   });
 
+  app.put('/api/settings/app-icon', requireAuth, requirePermission('settings'), (req: AuthedRequest, res) => {
+    const authUser = req.authUser!;
+    if (authUser.role !== 'admin') {
+      res.status(403).json({ error: 'Only School Administrators can change the mobile app logo.' });
+      return;
+    }
+    const body = req.body as { appIconImage?: string };
+    const raw = String(body.appIconImage || '').trim();
+    if (
+      raw &&
+      !/^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(raw) &&
+      !/^https?:\/\//i.test(raw)
+    ) {
+      res.status(400).json({ error: 'App logo must be a PNG, JPG, or WebP image.' });
+      return;
+    }
+    if (raw.length > 2_500_000) {
+      res.status(400).json({ error: 'App logo image is too large.' });
+      return;
+    }
+    const db = loadDatabase();
+    db.Settings.appIconImage = raw;
+    db.Settings.lastSyncAt = new Date().toISOString();
+    appendAudit(
+      db,
+      authUser.id,
+      authUser.role,
+      'UPDATE_APP_ICON',
+      'Settings',
+      raw ? 'Updated mobile app launcher logo.' : 'Reset mobile app launcher logo to default.'
+    );
+    saveDatabase(db);
+    res.json({ state: scopeDatabaseForUser(db, authUser) });
+  });
+
+  // Save WhatsApp Business Cloud API / Gateway Settings (Admin only)
+  app.put('/api/settings/whatsapp', requireAuth, requirePermission('settings'), (req: AuthedRequest, res) => {
+    const authUser = req.authUser!;
+    if (authUser.role !== 'admin') {
+      res.status(403).json({ error: 'Only School Administrators can configure WhatsApp API credentials.' });
+      return;
+    }
+    try {
+      const db = loadDatabase();
+      const merged = mergeWhatsAppConfigUpdate(db.Settings, (req.body || {}) as Record<string, unknown>);
+      db.Settings.whatsappApi = merged;
+      if (merged.senderPhone) {
+        db.Settings.smsSenderNumber = merged.senderPhone;
+      }
+      db.Settings.lastSyncAt = new Date().toISOString();
+      appendAudit(
+        db,
+        authUser.id,
+        authUser.role,
+        'UPDATE_WHATSAPP_API',
+        'Settings',
+        `Updated WhatsApp API configuration (${merged.provider}, ${merged.enabled ? 'Enabled' : 'Disabled'}).`
+      );
+      saveDatabase(db);
+      res.json({ state: scopeDatabaseForUser(db, authUser) });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid WhatsApp API configuration.' });
+    }
+  });
+
+  // Test WhatsApp Business API Connection (Admin only)
+  app.post('/api/whatsapp/test', requireAuth, requirePermission('settings'), async (req: AuthedRequest, res) => {
+    const authUser = req.authUser!;
+    if (authUser.role !== 'admin') {
+      res.status(403).json({ error: 'Only School Administrators can test the WhatsApp API.' });
+      return;
+    }
+    const body = (req.body || {}) as { mobile?: string; message?: string; templateName?: string };
+    const mobile = String(body.mobile || '').trim();
+    const db = loadDatabase();
+    const cfg = normalizeWhatsAppConfig(db.Settings);
+    const message =
+      String(body.message || '').trim() ||
+      `Hello from ${db.Settings.schoolName}! Your WhatsApp Business API (${cfg.provider}) is connected successfully.`;
+
+    const result = await sendWhatsAppViaApi({
+      settings: db.Settings,
+      mobile,
+      message,
+      recipientName: authUser.displayName,
+      category: 'Test',
+      templateName: body.templateName,
+    });
+
+    const logEntry: WhatsAppMessageLogRecord = {
+      id: generateId('WA'),
+      timestamp: new Date().toISOString(),
+      recipientName: authUser.displayName,
+      mobile: result.normalizedMobile || mobile,
+      category: 'Test',
+      provider: cfg.provider,
+      messagePreview: message.slice(0, 140),
+      status: result.ok ? 'Sent' : 'Failed',
+      providerMessageId: result.providerMessageId,
+      errorMessage: result.error,
+      sentBy: authUser.displayName,
+    };
+
+    db.WhatsAppLogs = [logEntry, ...(db.WhatsAppLogs || [])].slice(0, 250);
+    db.Settings.whatsappApi = {
+      ...cfg,
+      lastTestedAt: new Date().toISOString(),
+      lastTestStatus: result.ok ? 'success' : 'error',
+      lastTestMessage: result.ok
+        ? `Sent test message (${result.providerMessageId})`
+        : result.error || 'Failed to send test message',
+    };
+    saveDatabase(db);
+    res.json({ ok: result.ok, log: logEntry, error: result.error, state: scopeDatabaseForUser(db, authUser) });
+  });
+
+  // Send Single WhatsApp Message via Configured API (Admin or Authorized Teacher/Clerk)
+  app.post(
+    '/api/whatsapp/send',
+    requireAuth,
+    requirePermission('notices', 'fees_collect', 'attendance', 'settings'),
+    async (req: AuthedRequest, res) => {
+      const authUser = req.authUser!;
+      const body = (req.body || {}) as {
+        mobile?: string;
+        message?: string;
+        recipientName?: string;
+        category?: WhatsAppMessageLogRecord['category'];
+        templateName?: string;
+        templateParams?: string[];
+      };
+      const mobile = String(body.mobile || '').trim();
+      const message = String(body.message || '').trim();
+      if (!mobile || !message) {
+        res.status(400).json({ error: 'Recipient mobile number and message text are required.' });
+        return;
+      }
+
+      const db = loadDatabase();
+      const cfg = normalizeWhatsAppConfig(db.Settings);
+      const category = body.category || 'Notice';
+      const result = await sendWhatsAppViaApi({
+        settings: db.Settings,
+        mobile,
+        message,
+        recipientName: String(body.recipientName || 'Parent').trim(),
+        category,
+        templateName: body.templateName,
+        templateParams: body.templateParams,
+      });
+
+      const logEntry: WhatsAppMessageLogRecord = {
+        id: generateId('WA'),
+        timestamp: new Date().toISOString(),
+        recipientName: String(body.recipientName || 'Parent').trim(),
+        mobile: result.normalizedMobile || mobile,
+        category,
+        provider: cfg.provider,
+        messagePreview: message.slice(0, 140),
+        status: result.ok ? 'Sent' : 'Failed',
+        providerMessageId: result.providerMessageId,
+        errorMessage: result.error,
+        sentBy: authUser.displayName,
+      };
+      db.WhatsAppLogs = [logEntry, ...(db.WhatsAppLogs || [])].slice(0, 250);
+      saveDatabase(db);
+
+      if (!result.ok) {
+        res.status(400).json({ ok: false, error: result.error, log: logEntry, state: scopeDatabaseForUser(db, authUser) });
+        return;
+      }
+      res.json({ ok: true, log: logEntry, state: scopeDatabaseForUser(db, authUser) });
+    }
+  );
+
+  // Bulk WhatsApp Broadcast via Configured API (Admin only)
+  app.post(
+    '/api/whatsapp/broadcast',
+    requireAuth,
+    requirePermission('notices', 'fees_collect', 'settings'),
+    async (req: AuthedRequest, res) => {
+      const authUser = req.authUser!;
+      if (authUser.role !== 'admin') {
+        res.status(403).json({ error: 'Only School Administrators can send bulk WhatsApp broadcasts.' });
+        return;
+      }
+      const body = (req.body || {}) as {
+        audience?: 'defaulters' | 'all_parents' | 'all_teachers' | 'class_parents' | 'custom';
+        className?: string;
+        message?: string;
+        category?: WhatsAppMessageLogRecord['category'];
+        templateName?: string;
+        customRecipients?: Array<{ name?: string; mobile: string }>;
+      };
+
+      const rawMessage = String(body.message || '').trim();
+      if (!rawMessage) {
+        res.status(400).json({ error: 'Broadcast message text is required.' });
+        return;
+      }
+
+      const db = loadDatabase();
+      const cfg = normalizeWhatsAppConfig(db.Settings);
+      if (!cfg.enabled) {
+        res.status(400).json({ error: 'Enable WhatsApp API in Settings before sending bulk broadcasts.' });
+        return;
+      }
+
+      type TargetRecipient = {
+        name: string;
+        mobile: string;
+        personalizedMessage: string;
+      };
+      const targetMap = new Map<string, TargetRecipient>();
+      const audience = body.audience || 'all_parents';
+
+      const formatPersonalized = (vars: Record<string, string>) =>
+        rawMessage
+          .replace(/\{schoolName\}/gi, db.Settings.schoolName || 'School')
+          .replace(/\{studentName\}/gi, vars.studentName || 'Student')
+          .replace(/\{parentName\}/gi, vars.parentName || 'Parent')
+          .replace(/\{className\}/gi, vars.className || '')
+          .replace(/\{pendingAmount\}/gi, vars.pendingAmount || '0');
+
+      if (audience === 'defaulters') {
+        for (const st of db.Students.filter((s) => s.status === 'Active' && s.mobile)) {
+          const sum = computeStudentFeeSummary(db, st);
+          if (sum.pendingAmount <= 0) continue;
+          const key = st.mobile.replace(/\D/g, '').slice(-10);
+          if (!key || targetMap.has(key)) continue;
+          targetMap.set(key, {
+            name: `${st.fatherName || 'Parent'} (${st.name})`,
+            mobile: st.mobile,
+            personalizedMessage: formatPersonalized({
+              studentName: st.name,
+              parentName: st.fatherName || 'Parent',
+              className: st.className,
+              pendingAmount: `Rs.${sum.pendingAmount}`,
+            }),
+          });
+        }
+      } else if (audience === 'class_parents') {
+        const cls = String(body.className || '').trim();
+        for (const st of db.Students.filter((s) => s.status === 'Active' && (!cls || s.className === cls) && s.mobile)) {
+          const sum = computeStudentFeeSummary(db, st);
+          const key = st.mobile.replace(/\D/g, '').slice(-10);
+          if (!key || targetMap.has(key)) continue;
+          targetMap.set(key, {
+            name: `${st.fatherName || 'Parent'} (${st.name})`,
+            mobile: st.mobile,
+            personalizedMessage: formatPersonalized({
+              studentName: st.name,
+              parentName: st.fatherName || 'Parent',
+              className: st.className,
+              pendingAmount: `Rs.${sum.pendingAmount}`,
+            }),
+          });
+        }
+      } else if (audience === 'all_teachers') {
+        for (const t of db.Teachers.filter((x) => x.status === 'Active' && x.mobile)) {
+          const key = t.mobile.replace(/\D/g, '').slice(-10);
+          if (!key || targetMap.has(key)) continue;
+          targetMap.set(key, {
+            name: t.name,
+            mobile: t.mobile,
+            personalizedMessage: formatPersonalized({
+              studentName: t.name,
+              parentName: t.name,
+              className: t.assignedClass || '',
+              pendingAmount: '0',
+            }),
+          });
+        }
+      } else if (audience === 'custom') {
+        for (const item of body.customRecipients || []) {
+          const mob = String(item.mobile || '').trim();
+          const key = mob.replace(/\D/g, '').slice(-10);
+          if (!key || targetMap.has(key)) continue;
+          targetMap.set(key, {
+            name: String(item.name || 'Recipient').trim(),
+            mobile: mob,
+            personalizedMessage: formatPersonalized({
+              studentName: String(item.name || 'Student'),
+              parentName: String(item.name || 'Parent'),
+              className: '',
+              pendingAmount: '0',
+            }),
+          });
+        }
+      } else {
+        // all_parents
+        for (const st of db.Students.filter((s) => s.status === 'Active' && s.mobile)) {
+          const sum = computeStudentFeeSummary(db, st);
+          const key = st.mobile.replace(/\D/g, '').slice(-10);
+          if (!key || targetMap.has(key)) continue;
+          targetMap.set(key, {
+            name: `${st.fatherName || 'Parent'} (${st.name})`,
+            mobile: st.mobile,
+            personalizedMessage: formatPersonalized({
+              studentName: st.name,
+              parentName: st.fatherName || 'Parent',
+              className: st.className,
+              pendingAmount: `Rs.${sum.pendingAmount}`,
+            }),
+          });
+        }
+      }
+
+      const recipients = Array.from(targetMap.values()).slice(0, 120);
+      if (recipients.length === 0) {
+        res.status(400).json({ error: 'No valid recipient mobile numbers found for the selected audience.' });
+        return;
+      }
+
+      const category = body.category || (audience === 'defaulters' ? 'Fee Reminder' : 'Broadcast');
+      const newLogs: WhatsAppMessageLogRecord[] = [];
+      let sentCount = 0;
+      let failedCount = 0;
+
+      // Dispatch in controlled batches of 5
+      for (let i = 0; i < recipients.length; i += 5) {
+        const batch = recipients.slice(i, i + 5);
+        const results = await Promise.all(
+          batch.map(async (rec) => {
+            const r = await sendWhatsAppViaApi({
+              settings: db.Settings,
+              mobile: rec.mobile,
+              message: rec.personalizedMessage,
+              recipientName: rec.name,
+              category,
+              templateName: body.templateName,
+            });
+            return { rec, r };
+          })
+        );
+        for (const { rec, r } of results) {
+          if (r.ok) sentCount += 1;
+          else failedCount += 1;
+          newLogs.push({
+            id: generateId('WA'),
+            timestamp: new Date().toISOString(),
+            recipientName: rec.name,
+            mobile: r.normalizedMobile || rec.mobile,
+            category,
+            provider: cfg.provider,
+            messagePreview: rec.personalizedMessage.slice(0, 140),
+            status: r.ok ? 'Sent' : 'Failed',
+            providerMessageId: r.providerMessageId,
+            errorMessage: r.error,
+            sentBy: authUser.displayName,
+          });
+        }
+      }
+
+      db.WhatsAppLogs = [...newLogs, ...(db.WhatsAppLogs || [])].slice(0, 250);
+      appendAudit(
+        db,
+        authUser.id,
+        authUser.role,
+        'WHATSAPP_BROADCAST',
+        'WhatsApp',
+        `Sent WhatsApp API broadcast to ${sentCount}/${recipients.length} recipient(s) [${audience}].`
+      );
+      saveDatabase(db);
+
+      res.json({
+        ok: sentCount > 0,
+        sentCount,
+        failedCount,
+        total: recipients.length,
+        logs: newLogs,
+        state: scopeDatabaseForUser(db, authUser),
+      });
+    }
+  );
+
   app.put('/api/settings/phonepe', requireAuth, requirePermission('settings', 'fees_collect'), (req: AuthedRequest, res) => {
     const authUser = req.authUser!;
     if (authUser.role !== 'admin') {
-      res.status(403).json({ error: 'Permission denied to update PhonePe payment gateway.' });
+      res.status(403).json({ error: 'Permission denied to update payment gateway settings.' });
       return;
     }
-    const body = req.body as {
-      upiId?: string;
-      phonepeMerchantName?: string;
-      phonepeNumber?: string;
-      admissionEnquiryFee?: number;
-      enableEnquiryPayment?: boolean;
-    };
+    const body = req.body as Record<string, unknown>;
     const db = loadDatabase();
-    if (body.upiId !== undefined) db.Settings.upiId = String(body.upiId).trim();
-    if (body.phonepeMerchantName !== undefined) db.Settings.phonepeMerchantName = String(body.phonepeMerchantName).trim();
-    if (body.phonepeNumber !== undefined) db.Settings.phonepeNumber = String(body.phonepeNumber).trim();
-    if (body.admissionEnquiryFee !== undefined) db.Settings.admissionEnquiryFee = Math.max(0, Number(body.admissionEnquiryFee) || 0);
-    if (body.enableEnquiryPayment !== undefined) db.Settings.enableEnquiryPayment = Boolean(body.enableEnquiryPayment);
+    mergePaymentGatewaysUpdate(db.Settings, body);
 
     appendAudit(
       db,
       authUser.id,
       authUser.role,
-      'UPDATE_PHONEPE_GATEWAY',
+      'UPDATE_PAYMENT_GATEWAY',
       'Settings',
-      `Updated individual school PhonePe payment gateway (UPI: ${db.Settings.upiId || 'none'}, Fee: Rs. ${db.Settings.admissionEnquiryFee || 0})`
+      `Updated payment gateway settings (UPI: ${db.Settings.upiId || 'none'}, Fee: Rs. ${db.Settings.admissionEnquiryFee || 0})`
     );
     saveDatabase(db);
     syncSchoolSettingsToRegistry(req.authUser?.schoolId || DEFAULT_SCHOOL_ID, db.Settings);
     res.json({ state: scopeDatabaseForUser(db, authUser) });
+  });
+
+  app.put('/api/settings/payment-gateways', requireAuth, requirePermission('settings', 'fees_collect'), (req: AuthedRequest, res) => {
+    const authUser = req.authUser!;
+    if (authUser.role !== 'admin') {
+      res.status(403).json({ error: 'Permission denied to update Indian payment gateways.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const directUpiBody = (body.directUpi || {}) as Record<string, unknown>;
+    const rawUpi = String(directUpiBody.upiId ?? body.upiId ?? '').trim();
+    if (rawUpi && !/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(rawUpi)) {
+      res.status(400).json({ error: 'Enter a valid UPI ID (e.g., 9864078312@ybl or school@okaxis).' });
+      return;
+    }
+
+    const db = loadDatabase();
+    const merged = mergePaymentGatewaysUpdate(db.Settings, body);
+    const activeNames = [
+      merged.razorpay.enabled ? 'Razorpay' : null,
+      merged.phonepePg.enabled ? 'PhonePe PG' : null,
+      merged.cashfree.enabled ? 'Cashfree' : null,
+      merged.paytm.enabled ? 'Paytm' : null,
+      merged.directUpi.enabled ? 'Direct UPI' : null,
+    ].filter(Boolean);
+
+    appendAudit(
+      db,
+      authUser.id,
+      authUser.role,
+      'UPDATE_PAYMENT_GATEWAYS',
+      'Settings',
+      `Updated Indian payment gateways (${activeNames.join(', ') || 'None'}) · Enquiry Fee Rs. ${db.Settings.admissionEnquiryFee || 0}`
+    );
+    saveDatabase(db);
+    syncSchoolSettingsToRegistry(req.authUser?.schoolId || DEFAULT_SCHOOL_ID, db.Settings);
+    res.json({ state: scopeDatabaseForUser(db, authUser) });
+  });
+
+  // Stream Official Fee Receipt PDF (via HMAC-signed public link OR authenticated user)
+  app.get('/api/public/receipt-pdf/:receiptId', (req: Request, res: Response) => {
+    try {
+      const receiptId = decodeURIComponent(String(req.params.receiptId || '')).trim();
+      const sig = String(req.query.sig || '').trim();
+      const reg = loadSaasRegistry();
+      const schoolParam = String(req.query.school || '').trim();
+      const schoolMatch = schoolParam ? findSchoolByIdOrCode(reg, schoolParam) : reg.Schools[0];
+      const schoolId = schoolMatch?.id || DEFAULT_SCHOOL_ID;
+
+      const header = req.headers.authorization || '';
+      const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+      const sessionPayload = bearer ? verifyToken(bearer) : null;
+
+      const db = loadDatabase(schoolId);
+      const receipt = db.FeeCollection.find((r) => r.id === receiptId || r.receiptNo === receiptId);
+      if (!receipt) {
+        res.status(404).send('Fee receipt not found.');
+        return;
+      }
+
+      const validSig =
+        verifyReceiptPdfToken(SESSION_SECRET, schoolId, receipt.id, sig) ||
+        verifyReceiptPdfToken(SESSION_SECRET, schoolId, receipt.receiptNo, sig);
+
+      let validAuth = false;
+      if (!validSig && sessionPayload && sessionPayload.role !== 'super_admin') {
+        const payloadSchoolId = sessionPayload.schoolId || DEFAULT_SCHOOL_ID;
+        if (payloadSchoolId === schoolId) {
+          if (sessionPayload.role === 'admin' || sessionPayload.role === 'teacher') {
+            validAuth = true;
+          } else if (sessionPayload.role === 'student' && sessionPayload.entityId === receipt.studentId) {
+            validAuth = true;
+          } else if (sessionPayload.role === 'parent') {
+            const p = db.Parents.find((pr) => pr.id === sessionPayload.entityId);
+            if (p && p.studentIds.includes(receipt.studentId)) validAuth = true;
+          }
+        }
+      }
+
+      if (!validSig && !validAuth) {
+        res.status(403).send('Invalid or unauthorized fee receipt link.');
+        return;
+      }
+
+      const student = db.Students.find((s) => s.id === receipt.studentId) || null;
+      const summary = student ? computeStudentFeeSummary(db, student) : null;
+      const pdfBuf = generateFeeReceiptPdfBuffer({
+        settings: db.Settings,
+        receipt,
+        student,
+        pendingBalance: summary ? summary.pendingAmount : receipt.balanceSnapshot,
+      });
+
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `inline; filename="Fee-Receipt-${receipt.receiptNo.replace(/[^a-zA-Z0-9_-]/g, '')}.pdf"`
+      );
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.send(pdfBuf);
+    } catch (err: unknown) {
+      res.status(500).send(err instanceof Error ? err.message : 'Unable to generate PDF receipt.');
+    }
+  });
+
+  // Return PDF download link & optionally send/resend PDF Receipt via WhatsApp API
+  app.post(
+    '/api/fees/receipt-whatsapp',
+    requireAuth,
+    requirePermission('fees_collect', 'reports', 'notices'),
+    async (req: AuthedRequest, res) => {
+      const authUser = req.authUser!;
+      const body = (req.body || {}) as { receiptId?: string; mobile?: string; sendViaApi?: boolean };
+      const receiptId = String(body.receiptId || '').trim();
+      if (!receiptId) {
+        res.status(400).json({ error: 'Receipt ID is required.' });
+        return;
+      }
+      const schoolId = authUser.schoolId || DEFAULT_SCHOOL_ID;
+      const db = loadDatabase(schoolId);
+      const receipt = db.FeeCollection.find((c) => c.id === receiptId || c.receiptNo === receiptId);
+      if (!receipt) {
+        res.status(404).json({ error: 'Fee receipt not found.' });
+        return;
+      }
+      const student = db.Students.find((s) => s.id === receipt.studentId);
+      if (!student) {
+        res.status(404).json({ error: 'Student not found.' });
+        return;
+      }
+
+      const summary = computeStudentFeeSummary(db, student);
+      const origin = getRequestOrigin(req);
+      const { pdfUrl, receiptMsg } = buildReceiptSmsAndPdfInfo({
+        origin,
+        schoolId,
+        db,
+        receipt,
+        student,
+        pendingBalance: summary.pendingAmount,
+      });
+
+      const targetMobile = String(body.mobile || student.mobile || '').trim();
+      const digits = targetMobile.replace(/\D/g, '');
+      const cleanWaPhone = digits.length === 10 ? `91${digits}` : digits;
+      const whatsappUrl =
+        cleanWaPhone.length >= 11
+          ? `https://wa.me/${cleanWaPhone}?text=${encodeURIComponent(receiptMsg)}`
+          : null;
+
+      const waCfg = normalizeWhatsAppConfig(db.Settings);
+      let apiDispatched = false;
+      let apiError: string | undefined;
+
+      if (body.sendViaApi !== false && waCfg.enabled && cleanWaPhone.length >= 11) {
+        const result = await sendWhatsAppViaApi({
+          settings: db.Settings,
+          mobile: targetMobile,
+          message: receiptMsg,
+          recipientName: student.fatherName || student.name,
+          category: 'Fee Receipt',
+          templateParams: [student.name, String(receipt.receiptNo), `Rs.${receipt.amountPaid}`, pdfUrl],
+          documentUrl: pdfUrl,
+          documentFilename: `Fee-Receipt-${receipt.receiptNo}.pdf`,
+        });
+        apiDispatched = result.ok;
+        apiError = result.error;
+        const feeLog: WhatsAppMessageLogRecord = {
+          id: generateId('WA'),
+          timestamp: new Date().toISOString(),
+          recipientName: student.name,
+          mobile: result.normalizedMobile || targetMobile,
+          category: 'Fee Receipt',
+          provider: waCfg.provider,
+          messagePreview: receiptMsg.slice(0, 140),
+          documentUrl: pdfUrl,
+          status: result.ok ? 'Sent' : 'Failed',
+          providerMessageId: result.providerMessageId,
+          errorMessage: result.error,
+          sentBy: authUser.displayName,
+        };
+        db.WhatsAppLogs = [feeLog, ...(db.WhatsAppLogs || [])].slice(0, 250);
+        saveDatabase(db, schoolId);
+      }
+
+      res.json({
+        ok: true,
+        pdfUrl,
+        whatsappText: receiptMsg,
+        whatsappUrl,
+        apiDispatched,
+        apiError,
+        state: scopeDatabaseForUser(db, authUser),
+      });
+    }
+  );
+
+  // Admin: Create Student Online Fee Payment Link & optionally send via WhatsApp API
+  app.post(
+    '/api/payments/create-link',
+    requireAuth,
+    requirePermission('fees_collect', 'notices', 'settings'),
+    async (req: AuthedRequest, res) => {
+      try {
+        const authUser = req.authUser!;
+        if (authUser.role !== 'admin') {
+          res.status(403).json({ error: 'Only school administrators can send fee payment links.' });
+          return;
+        }
+        const body = (req.body || {}) as {
+          studentId?: string;
+          amount?: number;
+          note?: string;
+          sendWhatsApp?: boolean;
+        };
+        const studentId = String(body.studentId || '').trim();
+        if (!studentId) {
+          res.status(400).json({ error: 'Student ID is required.' });
+          return;
+        }
+
+        const schoolId = authUser.schoolId || DEFAULT_SCHOOL_ID;
+        const db = loadDatabase(schoolId);
+        const student = db.Students.find((s) => s.id === studentId);
+        if (!student) {
+          res.status(404).json({ error: 'Student not found.' });
+          return;
+        }
+
+        const summary = computeStudentFeeSummary(db, student);
+        const requestedAmt = Number(body.amount);
+        const amount =
+          Number.isFinite(requestedAmt) && requestedAmt > 0
+            ? Math.min(500000, Math.round(requestedAmt))
+            : Math.max(1, Math.round(summary.pendingAmount || student.customMonthlyFee || 500));
+
+        const reg = loadSaasRegistry();
+        const schoolRec = reg.Schools.find((s) => s.id === schoolId);
+        const schoolSlug = schoolRec?.subdomain || schoolRec?.code || schoolId;
+
+        const token = `PAY${crypto.randomBytes(10).toString('hex').toUpperCase()}`;
+        const now = new Date();
+        const expiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+
+        const linkRecord: FeePaymentLinkRecord = {
+          id: generateId('LNK'),
+          token,
+          schoolId,
+          studentId: student.id,
+          studentName: student.name,
+          admissionNo: student.admissionNo,
+          className: student.className,
+          parentName: student.fatherName || 'Parent',
+          parentMobile: student.mobile || '',
+          amount,
+          note: String(body.note || '').trim() || undefined,
+          status: 'Active',
+          createdBy: authUser.displayName,
+          createdAt: now.toISOString(),
+          expiresAt,
+        };
+
+        db.FeePaymentLinks = [linkRecord, ...(db.FeePaymentLinks || [])].slice(0, 400);
+        const origin = getRequestOrigin(req);
+        const paymentUrl = `${origin}/?school=${encodeURIComponent(schoolSlug)}&pay=${encodeURIComponent(token)}`;
+        const whatsappMessage = [
+          `Dear ${student.fatherName || 'Parent'},`,
+          `School Fee Payment Link from ${db.Settings.schoolName}`,
+          `Student: ${student.name} (${student.className}, Adm: ${student.admissionNo})`,
+          `Pending Due Amount: Rs.${amount.toLocaleString('en-IN')}`,
+          `Pay securely via Razorpay / PhonePe / Cashfree / Paytm / UPI & get instant PDF receipt:`,
+          paymentUrl,
+        ].join('\n');
+
+        const digits = String(student.mobile || '').replace(/\D/g, '');
+        const waDigits = digits.length === 10 ? `91${digits}` : digits;
+        const whatsappUrl =
+          waDigits.length >= 11
+            ? `https://wa.me/${waDigits}?text=${encodeURIComponent(whatsappMessage)}`
+            : null;
+
+        const waCfg = normalizeWhatsAppConfig(db.Settings);
+        let whatsappApiSent = false;
+        let whatsappError: string | undefined;
+
+        if (body.sendWhatsApp !== false && waCfg.enabled && student.mobile) {
+          const r = await sendWhatsAppViaApi({
+            settings: db.Settings,
+            mobile: student.mobile,
+            message: whatsappMessage,
+            recipientName: student.fatherName || student.name,
+            category: 'Payment Link',
+            templateParams: [student.name, `Rs.${amount}`, paymentUrl],
+          });
+          whatsappApiSent = r.ok;
+          whatsappError = r.error;
+          const linkLog: WhatsAppMessageLogRecord = {
+            id: generateId('WA'),
+            timestamp: new Date().toISOString(),
+            recipientName: `${student.fatherName || 'Parent'} (${student.name})`,
+            mobile: r.normalizedMobile || student.mobile,
+            category: 'Payment Link',
+            provider: waCfg.provider,
+            messagePreview: whatsappMessage.slice(0, 140),
+            status: r.ok ? 'Sent' : 'Failed',
+            providerMessageId: r.providerMessageId,
+            errorMessage: r.error,
+            sentBy: authUser.displayName,
+          };
+          db.WhatsAppLogs = [linkLog, ...(db.WhatsAppLogs || [])].slice(0, 250);
+        }
+
+        appendAudit(
+          db,
+          authUser.id,
+          authUser.role,
+          'CREATE_PAYMENT_LINK',
+          'FeeCollection',
+          `Created online fee payment link for ${student.name} (Rs.${amount})${whatsappApiSent ? ' & sent via WhatsApp API' : ''}.`
+        );
+        saveDatabase(db, schoolId);
+
+        res.status(201).json({
+          link: linkRecord,
+          paymentUrl,
+          whatsappMessage,
+          whatsappUrl,
+          whatsappApiSent,
+          whatsappError,
+          state: scopeDatabaseForUser(db, authUser),
+        });
+      } catch (err: unknown) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to create payment link.' });
+      }
+    }
+  );
+
+  // Admin: Bulk-create & send Payment Links to Fee Defaulters via WhatsApp API
+  app.post(
+    '/api/payments/bulk-links',
+    requireAuth,
+    requirePermission('fees_collect', 'notices', 'settings'),
+    async (req: AuthedRequest, res) => {
+      const authUser = req.authUser!;
+      if (authUser.role !== 'admin') {
+        res.status(403).json({ error: 'Only school administrators can send bulk payment links.' });
+        return;
+      }
+      const body = (req.body || {}) as { className?: string };
+      const filterCls = String(body.className || '').trim();
+      const schoolId = authUser.schoolId || DEFAULT_SCHOOL_ID;
+      const db = loadDatabase(schoolId);
+      const waCfg = normalizeWhatsAppConfig(db.Settings);
+      if (!waCfg.enabled) {
+        res.status(400).json({ error: 'Enable WhatsApp API in Settings first to bulk-send payment links.' });
+        return;
+      }
+
+      const reg = loadSaasRegistry();
+      const schoolRec = reg.Schools.find((s) => s.id === schoolId);
+      const schoolSlug = schoolRec?.subdomain || schoolRec?.code || schoolId;
+      const origin = getRequestOrigin(req);
+
+      const candidates = db.Students.filter(
+        (s) => s.status === 'Active' && s.mobile && (!filterCls || s.className === filterCls)
+      )
+        .map((s) => ({ student: s, summary: computeStudentFeeSummary(db, s) }))
+        .filter((x) => x.summary.pendingAmount > 0)
+        .slice(0, 80);
+
+      if (candidates.length === 0) {
+        res.status(400).json({ error: 'No students with pending fees and valid mobile numbers found.' });
+        return;
+      }
+
+      const createdLinks: FeePaymentLinkRecord[] = [];
+      const newLogs: WhatsAppMessageLogRecord[] = [];
+      let sentCount = 0;
+      let failedCount = 0;
+
+      for (let i = 0; i < candidates.length; i += 5) {
+        const batch = candidates.slice(i, i + 5);
+        await Promise.all(
+          batch.map(async ({ student, summary }) => {
+            const token = `PAY${crypto.randomBytes(10).toString('hex').toUpperCase()}`;
+            const now = new Date();
+            const amount = Math.round(summary.pendingAmount);
+            const paymentUrl = `${origin}/?school=${encodeURIComponent(schoolSlug)}&pay=${encodeURIComponent(
+              token
+            )}`;
+            const linkRecord: FeePaymentLinkRecord = {
+              id: generateId('LNK'),
+              token,
+              schoolId,
+              studentId: student.id,
+              studentName: student.name,
+              admissionNo: student.admissionNo,
+              className: student.className,
+              parentName: student.fatherName || 'Parent',
+              parentMobile: student.mobile,
+              amount,
+              status: 'Active',
+              createdBy: authUser.displayName,
+              createdAt: now.toISOString(),
+              expiresAt: new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+            };
+            createdLinks.push(linkRecord);
+
+            const msgText = [
+              `Dear ${student.fatherName || 'Parent'},`,
+              `Fee Payment Link from ${db.Settings.schoolName}:`,
+              `Student: ${student.name} (${student.className})`,
+              `Pending Due: Rs.${amount.toLocaleString('en-IN')}`,
+              `Pay Online & Get Instant PDF Receipt: ${paymentUrl}`,
+            ].join('\n');
+
+            const r = await sendWhatsAppViaApi({
+              settings: db.Settings,
+              mobile: student.mobile,
+              message: msgText,
+              recipientName: student.fatherName || student.name,
+              category: 'Payment Link',
+              templateParams: [student.name, `Rs.${amount}`, paymentUrl],
+            });
+            if (r.ok) sentCount += 1;
+            else failedCount += 1;
+            newLogs.push({
+              id: generateId('WA'),
+              timestamp: new Date().toISOString(),
+              recipientName: `${student.fatherName || 'Parent'} (${student.name})`,
+              mobile: r.normalizedMobile || student.mobile,
+              category: 'Payment Link',
+              provider: waCfg.provider,
+              messagePreview: msgText.slice(0, 140),
+              status: r.ok ? 'Sent' : 'Failed',
+              providerMessageId: r.providerMessageId,
+              errorMessage: r.error,
+              sentBy: authUser.displayName,
+            });
+          })
+        );
+      }
+
+      db.FeePaymentLinks = [...createdLinks, ...(db.FeePaymentLinks || [])].slice(0, 400);
+      db.WhatsAppLogs = [...newLogs, ...(db.WhatsAppLogs || [])].slice(0, 250);
+      appendAudit(
+        db,
+        authUser.id,
+        authUser.role,
+        'BULK_PAYMENT_LINKS',
+        'WhatsApp',
+        `Sent WhatsApp Fee Payment Links to ${sentCount}/${candidates.length} parent(s).`
+      );
+      saveDatabase(db, schoolId);
+
+      res.json({
+        ok: sentCount > 0,
+        sentCount,
+        failedCount,
+        total: candidates.length,
+        state: scopeDatabaseForUser(db, authUser),
+      });
+    }
+  );
+
+  // Public: Look up Fee Payment Link by unguessable link token
+  app.get('/api/public/payment-link/:linkToken', (req: Request, res: Response) => {
+    const linkToken = decodeURIComponent(String(req.params.linkToken || '')).trim();
+    if (!linkToken) {
+      res.status(400).json({ error: 'Payment link token is required.' });
+      return;
+    }
+
+    const reg = loadSaasRegistry();
+    const resolved = resolveSchoolFromRequest(reg, {
+      explicitIdentifier: String(req.query.school || ''),
+      hostHeader: String(req.headers.host || ''),
+    });
+
+    const candidateSchoolIds = resolved?.id
+      ? [resolved.id, ...reg.Schools.map((s) => s.id).filter((id) => id !== resolved.id)]
+      : reg.Schools.map((s) => s.id);
+
+    for (const sId of candidateSchoolIds) {
+      const db = loadDatabase(sId);
+      const link = (db.FeePaymentLinks || []).find((l) => l.token === linkToken);
+      if (!link) continue;
+
+      if (link.status === 'Active' && link.expiresAt && new Date(link.expiresAt).getTime() < Date.now()) {
+        link.status = 'Expired';
+        saveDatabase(db, sId);
+      }
+
+      const student = db.Students.find((s) => s.id === link.studentId);
+      const summary = student ? computeStudentFeeSummary(db, student) : null;
+      const receipt = link.receiptNo
+        ? db.FeeCollection.find((c) => c.receiptNo === link.receiptNo || c.id === link.receiptId)
+        : undefined;
+      const origin = getRequestOrigin(req);
+      const pdfUrl = receipt
+        ? buildPublicReceiptPdfUrl(origin, sId, receipt.id, SESSION_SECRET)
+        : undefined;
+
+      res.json({
+        schoolId: sId,
+        schoolName: db.Settings.schoolName,
+        schoolPhone: db.Settings.phone,
+        schoolAddress: db.Settings.address,
+        smallTitleImage: db.Settings.smallTitleImage,
+        paymentGateways: getPublicPaymentGatewayInfo(db.Settings),
+        link,
+        student: student
+          ? {
+              id: student.id,
+              name: student.name,
+              admissionNo: student.admissionNo,
+              className: student.className,
+              section: student.section,
+              fatherName: student.fatherName,
+              mobile: student.mobile,
+            }
+          : {
+              id: link.studentId,
+              name: link.studentName,
+              admissionNo: link.admissionNo,
+              className: link.className,
+              section: '',
+              fatherName: link.parentName || 'Parent',
+              mobile: link.parentMobile,
+            },
+        pendingAmount: summary ? summary.pendingAmount : link.amount,
+        receipt,
+        pdfUrl,
+      });
+      return;
+    }
+
+    res.status(404).json({ error: 'Payment link not found or expired.' });
+  });
+
+  // Shared payment verification finalizer (used by /api/payments/verify & gateway server callbacks)
+  const finalizeVerifiedPaymentOrder = (params: {
+    db: ErpDatabase;
+    schoolId: string;
+    order: OnlinePaymentOrderRecord;
+    gatewayPaymentId: string;
+    actorUser?: AuthUserPublic;
+    origin: string;
+  }) => {
+    const { db, schoolId, order, gatewayPaymentId, actorUser, origin } = params;
+    order.status = 'paid';
+    order.gatewayPaymentId = gatewayPaymentId;
+    order.transactionRef = gatewayPaymentId;
+    order.verifiedAt = new Date().toISOString();
+
+    const displayMode = GATEWAY_DISPLAY_NAME[order.gateway];
+    let issuedReceipt: ErpDatabase['FeeCollection'][number] | undefined;
+    let pdfUrl: string | undefined;
+    let whatsappText: string | undefined;
+
+    if (order.purpose === 'fee_payment' && order.studentId) {
+      const student = db.Students.find((s) => s.id === order.studentId);
+      if (student) {
+        const maxReceiptNum = db.FeeCollection.reduce((max, c) => {
+          const m = /(\d+)$/.exec(c.receiptNo);
+          const n = m ? Number(m[1]) : 1000;
+          return n > max ? n : max;
+        }, 1000);
+        let nextRecNum = Math.max(1001, maxReceiptNum + 1);
+        while (db.FeeCollection.some((c) => c.receiptNo === String(nextRecNum))) {
+          nextRecNum += 1;
+        }
+        const receiptNo = String(nextRecNum);
+        const today = new Date().toISOString().slice(0, 10);
+        const sandboxNote = order.isSandboxSimulation ? ' [TEST MODE]' : '';
+        issuedReceipt = {
+          id: generateId('COL'),
+          receiptNo,
+          idempotencyKey: `GW-${order.orderId}`,
+          studentId: student.id,
+          admissionNo: student.admissionNo,
+          studentName: student.name,
+          className: student.className,
+          month: 'Online Fee Payment',
+          monthCountLabel: `${displayMode} Online`,
+          particulars: [{ label: `Online School Fee (${displayMode})`, amount: order.amount }],
+          totalFeeSnapshot: order.amount,
+          discountSnapshot: 0,
+          balanceSnapshot: 0,
+          amountPaid: order.amount,
+          paymentMode: displayMode,
+          paymentDate: today,
+          gatewayOrderId: order.gatewayOrderId || order.orderId,
+          gatewayPaymentId,
+          gatewayProvider: order.gateway,
+          receivedBy: `${displayMode} Gateway`,
+          remarks: `Verified online payment via ${displayMode}${sandboxNote} · Txn ID: ${gatewayPaymentId}`,
+          createdAt: new Date().toISOString(),
+        };
+        order.receiptNo = receiptNo;
+        db.FeeCollection.push(issuedReceipt);
+
+        const summaryAfter = computeStudentFeeSummary(db, student);
+        issuedReceipt.balanceSnapshot = summaryAfter.pendingAmount;
+
+        // Mark matching Payment Link as Paid automatically in ERP
+        if (order.paymentLinkToken && Array.isArray(db.FeePaymentLinks)) {
+          const linkRec = db.FeePaymentLinks.find((l) => l.token === order.paymentLinkToken);
+          if (linkRec) {
+            linkRec.status = 'Paid';
+            linkRec.paidAt = new Date().toISOString();
+            linkRec.receiptNo = receiptNo;
+            linkRec.receiptId = issuedReceipt.id;
+            linkRec.gatewayOrderId = order.orderId;
+            linkRec.gatewayPaymentId = gatewayPaymentId;
+          }
+        }
+
+        appendAudit(
+          db,
+          actorUser?.id || 'GATEWAY',
+          actorUser?.role || 'parent',
+          'ONLINE_FEE_PAYMENT',
+          'FeeCollection',
+          `Verified ${displayMode} payment ${gatewayPaymentId} for ${student.name} (Rs. ${order.amount}) · Receipt #${receiptNo}`
+        );
+
+        saveDatabase(db, schoolId);
+
+        const notifyInfo = dispatchFeeReceiptWhatsAppBackground({
+          origin,
+          schoolId,
+          db,
+          receipt: issuedReceipt,
+          student,
+          pendingBalance: summaryAfter.pendingAmount,
+          actorName: actorUser?.displayName || `${displayMode} Auto-Receipt`,
+        });
+        pdfUrl = notifyInfo.pdfUrl;
+        whatsappText = notifyInfo.receiptMsg;
+        return { issuedReceipt, pdfUrl, whatsappText };
+      }
+    } else if (order.purpose === 'admission_enquiry') {
+      appendAudit(
+        db,
+        'WEBSITE',
+        'public',
+        'ONLINE_ENQUIRY_PAYMENT',
+        'Admissions',
+        `Verified ${displayMode} admission enquiry payment ${gatewayPaymentId} (Rs. ${order.amount})`
+      );
+    }
+
+    saveDatabase(db, schoolId);
+    return { issuedReceipt, pdfUrl, whatsappText };
+  };
+
+  // Create online payment order (Parent/Student, Public Payment Link, OR Public Admission Enquiry)
+  app.post('/api/payments/create-order', async (req: AuthedRequest, res) => {
+    try {
+      const body = (req.body || {}) as {
+        schoolId?: string;
+        purpose?: 'fee_payment' | 'admission_enquiry';
+        gateway?: IndianGatewayId;
+        studentId?: string;
+        amount?: number;
+        payerName?: string;
+        payerMobile?: string;
+        paymentLinkToken?: string;
+      };
+      const purpose = body.purpose === 'admission_enquiry' ? 'admission_enquiry' : 'fee_payment';
+      const validGateways: IndianGatewayId[] = [
+        'razorpay',
+        'phonepe_pg',
+        'cashfree',
+        'paytm',
+        'direct_upi',
+      ];
+      if (!body.gateway || !validGateways.includes(body.gateway)) {
+        res.status(400).json({ error: 'Please select a valid Indian payment gateway.' });
+        return;
+      }
+
+      let schoolId = DEFAULT_SCHOOL_ID;
+      let authUser: AuthUserPublic | undefined;
+      let verifiedLink: FeePaymentLinkRecord | undefined;
+
+      if (purpose === 'fee_payment') {
+        const header = req.headers.authorization || '';
+        const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+        const payload = token ? verifyToken(token) : null;
+
+        if (payload && payload.role !== 'super_admin') {
+          schoolId = payload.schoolId || DEFAULT_SCHOOL_ID;
+          const dbAuth = loadDatabase(schoolId);
+          const u = dbAuth.Users.find((usr) => usr.id === payload.userId && usr.active);
+          if (!u) {
+            res.status(401).json({ error: 'User session is no longer active.' });
+            return;
+          }
+          authUser = sanitizeUser(u, { schoolId, schoolName: dbAuth.Settings.schoolName });
+        } else if (body.paymentLinkToken) {
+          const linkToken = String(body.paymentLinkToken).trim();
+          const reg = loadSaasRegistry();
+          const targetSchool = body.schoolId
+            ? findSchoolByIdOrCode(reg, String(body.schoolId))
+            : undefined;
+          const candidateIds = targetSchool
+            ? [targetSchool.id]
+            : reg.Schools.map((s) => s.id);
+          for (const cid of candidateIds) {
+            const dbTry = loadDatabase(cid);
+            const found = (dbTry.FeePaymentLinks || []).find((l) => l.token === linkToken);
+            if (found) {
+              schoolId = cid;
+              verifiedLink = found;
+              break;
+            }
+          }
+          if (!verifiedLink) {
+            res.status(404).json({ error: 'Invalid or expired fee payment link.' });
+            return;
+          }
+          if (verifiedLink.status === 'Paid') {
+            res.status(409).json({ error: 'This fee payment link has already been paid.' });
+            return;
+          }
+          if (
+            verifiedLink.status === 'Expired' ||
+            (verifiedLink.expiresAt && new Date(verifiedLink.expiresAt).getTime() < Date.now())
+          ) {
+            res.status(410).json({ error: 'This fee payment link has expired.' });
+            return;
+          }
+        } else {
+          res.status(401).json({ error: 'Please sign in or use a valid school payment link.' });
+          return;
+        }
+      } else {
+        const reg = loadSaasRegistry();
+        const targetSchool = findSchoolByIdOrCode(reg, String(body.schoolId || '')) || reg.Schools[0];
+        schoolId = targetSchool?.id || DEFAULT_SCHOOL_ID;
+      }
+
+      const db = loadDatabase(schoolId);
+      const gwCfg = normalizePaymentGatewaysConfig(db.Settings);
+      const gatewayEnabled =
+        (body.gateway === 'razorpay' && gwCfg.razorpay.enabled) ||
+        (body.gateway === 'phonepe_pg' && gwCfg.phonepePg.enabled) ||
+        (body.gateway === 'cashfree' && gwCfg.cashfree.enabled) ||
+        (body.gateway === 'paytm' && gwCfg.paytm.enabled) ||
+        (body.gateway === 'direct_upi' && gwCfg.directUpi.enabled);
+
+      if (!gatewayEnabled) {
+        res.status(400).json({ error: 'Selected payment gateway is not enabled by the school.' });
+        return;
+      }
+
+      let authoritativeAmount = 0;
+      let studentName = '';
+      let admissionNo = '';
+      let studentId = '';
+      let payerName = String(body.payerName || '').trim();
+      let payerMobile = String(body.payerMobile || '').replace(/\D/g, '').slice(-10);
+
+      if (purpose === 'admission_enquiry') {
+        if (!gwCfg.enableEnquiryPayment) {
+          res.status(400).json({ error: 'Online admission enquiry payment is disabled.' });
+          return;
+        }
+        authoritativeAmount =
+          typeof db.Settings.admissionEnquiryFee === 'number'
+            ? db.Settings.admissionEnquiryFee
+            : 200;
+        if (authoritativeAmount <= 0) {
+          res.status(400).json({ error: 'Admission enquiry fee is Rs. 0 (free).' });
+          return;
+        }
+      } else {
+        if (!gwCfg.enableOnlineFeePayment) {
+          res.status(400).json({ error: 'Online student fee payment is currently disabled by the school.' });
+          return;
+        }
+        studentId = verifiedLink ? verifiedLink.studentId : String(body.studentId || '').trim();
+        const student = db.Students.find((s) => s.id === studentId);
+        if (!student) {
+          res.status(404).json({ error: 'Student record not found.' });
+          return;
+        }
+        if (authUser?.role === 'parent') {
+          const parent = db.Parents.find((p) => p.id === authUser!.entityId);
+          if (!parent || !parent.studentIds.includes(student.id)) {
+            res.status(403).json({ error: 'You are not authorized to pay fees for this student.' });
+            return;
+          }
+        } else if (authUser?.role === 'student' && authUser.entityId !== student.id) {
+          res.status(403).json({ error: 'You are not authorized to pay fees for another student.' });
+          return;
+        }
+        const parsedAmt = Math.round(Number(body.amount || verifiedLink?.amount) || 0);
+        if (!Number.isFinite(parsedAmt) || parsedAmt < 1 || parsedAmt > 500000) {
+          res.status(400).json({ error: 'Enter a valid fee payment amount between ₹1 and ₹5,00,000.' });
+          return;
+        }
+        authoritativeAmount = parsedAmt;
+        studentName = student.name;
+        admissionNo = student.admissionNo;
+        payerName = payerName || student.fatherName || student.name;
+        payerMobile = payerMobile || String(student.mobile || '').replace(/\D/g, '').slice(-10);
+      }
+
+      const internalOrderId = generateId('ORD');
+      const origin = getRequestOrigin(req);
+      const reg = loadSaasRegistry();
+      const sRec = reg.Schools.find((s) => s.id === schoolId);
+      const schoolSlug = sRec?.subdomain || sRec?.code || schoolId;
+      const returnUrl = verifiedLink
+        ? `${origin}/?school=${encodeURIComponent(schoolSlug)}&pay=${encodeURIComponent(
+            verifiedLink.token
+          )}&paymentReturn=${encodeURIComponent(internalOrderId)}`
+        : `${origin}/?school=${encodeURIComponent(schoolSlug)}&paymentReturn=${encodeURIComponent(
+            internalOrderId
+          )}`;
+
+      const initiated = await initiateIndianGatewayOrder({
+        gateway: body.gateway,
+        internalOrderId,
+        amountINR: authoritativeAmount,
+        purpose,
+        schoolName: db.Settings.schoolName,
+        payerName: payerName || 'Student Guardian',
+        payerMobile,
+        returnUrl,
+        callbackUrl: `${origin}/api/payments/callback/${encodeURIComponent(
+          schoolId
+        )}/${encodeURIComponent(internalOrderId)}`,
+        config: gwCfg,
+        sandboxSecret: SESSION_SECRET,
+      });
+
+      const orderRecord: OnlinePaymentOrderRecord = {
+        id: generateId('OPO'),
+        orderId: internalOrderId,
+        schoolId,
+        purpose,
+        gateway: body.gateway,
+        amount: authoritativeAmount,
+        currency: 'INR',
+        status: 'created',
+        isSandboxSimulation: initiated.isSandboxSimulation,
+        studentId: studentId || undefined,
+        studentName: studentName || undefined,
+        admissionNo: admissionNo || undefined,
+        payerName: payerName || undefined,
+        payerMobile: payerMobile || undefined,
+        gatewayOrderId: initiated.providerOrderId,
+        paymentLinkToken: verifiedLink?.token,
+        createdByUserId: authUser?.id,
+        createdAt: new Date().toISOString(),
+      };
+
+      db.OnlinePaymentOrders = [orderRecord, ...(db.OnlinePaymentOrders || [])].slice(0, 500);
+      saveDatabase(db, schoolId);
+
+      res.status(201).json({
+        orderId: internalOrderId,
+        schoolId,
+        amount: authoritativeAmount,
+        currency: 'INR',
+        schoolName: db.Settings.schoolName,
+        ...initiated,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to initiate payment order.' });
+    }
+  });
+
+  // Gateway Server-to-Server Callback (e.g., PhonePe PG / Cashfree server notification)
+  app.post('/api/payments/callback/:schoolId/:orderId', async (req: Request, res: Response) => {
+    try {
+      const schoolId = decodeURIComponent(String(req.params.schoolId || '')).trim() || DEFAULT_SCHOOL_ID;
+      const orderId = decodeURIComponent(String(req.params.orderId || '')).trim();
+      const db = loadDatabase(schoolId);
+      const order = (db.OnlinePaymentOrders || []).find(
+        (o) => o.orderId === orderId || o.gatewayOrderId === orderId
+      );
+      if (!order) {
+        res.status(404).json({ ok: false, error: 'Order not found.' });
+        return;
+      }
+      if (order.status === 'paid') {
+        res.json({ ok: true, alreadyPaid: true });
+        return;
+      }
+      if (order.isSandboxSimulation) {
+        res.status(400).json({ ok: false, error: 'Sandbox orders require signed client token verification.' });
+        return;
+      }
+
+      const gwCfg = normalizePaymentGatewaysConfig(db.Settings);
+      const proof = await verifyGatewayPaymentProof({
+        gateway: order.gateway,
+        internalOrderId: order.orderId,
+        providerOrderId: order.gatewayOrderId || order.orderId,
+        amountINR: order.amount,
+        isSandboxSimulation: false,
+        config: gwCfg,
+        sandboxSecret: SESSION_SECRET,
+      });
+
+      if (!proof.verified) {
+        res.status(400).json({ ok: false, error: proof.reason || 'Payment not confirmed yet.' });
+        return;
+      }
+
+      finalizeVerifiedPaymentOrder({
+        db,
+        schoolId,
+        order,
+        gatewayPaymentId: proof.gatewayPaymentId,
+        origin: getRequestOrigin(req),
+      });
+      res.json({ ok: true, receiptNo: order.receiptNo });
+    } catch (err: unknown) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Callback error.' });
+    }
+  });
+
+  // Verify Indian Payment Gateway payment & auto-issue Fee Receipt + auto-send WhatsApp PDF
+  app.post('/api/payments/verify', async (req: AuthedRequest, res) => {
+    try {
+      const body = (req.body || {}) as {
+        schoolId?: string;
+        orderId?: string;
+        gatewayOrderId?: string;
+        gatewayPaymentId?: string;
+        gatewaySignature?: string;
+        sandboxToken?: string;
+        paymentLinkToken?: string;
+      };
+      const orderId = String(body.orderId || '').trim();
+      if (!orderId) {
+        res.status(400).json({ error: 'Order ID is required for verification.' });
+        return;
+      }
+
+      const reg = loadSaasRegistry();
+      const targetSchool = findSchoolByIdOrCode(reg, String(body.schoolId || '')) || reg.Schools[0];
+      const schoolId = targetSchool?.id || DEFAULT_SCHOOL_ID;
+      const db = loadDatabase(schoolId);
+      const orders = db.OnlinePaymentOrders || [];
+      const order = orders.find((o) => o.orderId === orderId || o.gatewayOrderId === orderId);
+      if (!order) {
+        res.status(404).json({ error: 'Payment order not found.' });
+        return;
+      }
+
+      const origin = getRequestOrigin(req);
+      if (order.status === 'paid') {
+        const existingReceipt = order.receiptNo
+          ? db.FeeCollection.find((c) => c.receiptNo === order.receiptNo)
+          : undefined;
+        const pdfUrl = existingReceipt
+          ? buildPublicReceiptPdfUrl(origin, schoolId, existingReceipt.id, SESSION_SECRET)
+          : undefined;
+        res.json({
+          verified: true,
+          alreadyVerified: true,
+          order,
+          receipt: existingReceipt,
+          pdfUrl,
+          paymentMode: GATEWAY_DISPLAY_NAME[order.gateway],
+        });
+        return;
+      }
+
+      let authUser: AuthUserPublic | undefined;
+      if (order.purpose === 'fee_payment') {
+        const header = req.headers.authorization || '';
+        const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+        const payload = token ? verifyToken(token) : null;
+        const hasValidOrderLink =
+          Boolean(order.paymentLinkToken) &&
+          String(body.paymentLinkToken || '').trim() === order.paymentLinkToken;
+
+        if (payload && payload.role !== 'super_admin') {
+          const u = db.Users.find((usr) => usr.id === payload.userId && usr.active);
+          if (!u) {
+            res.status(401).json({ error: 'Session invalid.' });
+            return;
+          }
+          authUser = sanitizeUser(u, { schoolId, schoolName: db.Settings.schoolName });
+          if (authUser.role === 'parent') {
+            const parent = db.Parents.find((p) => p.id === authUser!.entityId);
+            if (!parent || !order.studentId || !parent.studentIds.includes(order.studentId)) {
+              res.status(403).json({ error: 'Forbidden for this student.' });
+              return;
+            }
+          } else if (authUser.role === 'student' && authUser.entityId !== order.studentId) {
+            res.status(403).json({ error: 'Forbidden for this student.' });
+            return;
+          }
+        } else if (!hasValidOrderLink) {
+          res.status(401).json({ error: 'Sign in or valid payment link token required to verify fee payment.' });
+          return;
+        }
+      }
+
+      const gwCfg = normalizePaymentGatewaysConfig(db.Settings);
+      const proof = await verifyGatewayPaymentProof({
+        gateway: order.gateway,
+        internalOrderId: order.orderId,
+        providerOrderId: String(body.gatewayOrderId || order.gatewayOrderId || order.orderId),
+        providerPaymentId: body.gatewayPaymentId,
+        providerSignature: body.gatewaySignature,
+        amountINR: order.amount,
+        isSandboxSimulation: Boolean(order.isSandboxSimulation),
+        sandboxToken: body.sandboxToken,
+        config: gwCfg,
+        sandboxSecret: SESSION_SECRET,
+      });
+
+      if (!proof.verified) {
+        order.status = 'failed';
+        saveDatabase(db, schoolId);
+        res.status(400).json({ error: proof.reason || 'Payment verification failed.' });
+        return;
+      }
+
+      const { issuedReceipt, pdfUrl, whatsappText } = finalizeVerifiedPaymentOrder({
+        db,
+        schoolId,
+        order,
+        gatewayPaymentId: proof.gatewayPaymentId,
+        actorUser: authUser,
+        origin,
+      });
+
+      res.json({
+        verified: true,
+        order,
+        receipt: issuedReceipt,
+        pdfUrl,
+        whatsappText,
+        paymentMode: GATEWAY_DISPLAY_NAME[order.gateway],
+        gatewayOrderId: order.gatewayOrderId || order.orderId,
+        gatewayPaymentId: proof.gatewayPaymentId,
+        state: authUser ? scopeDatabaseForUser(db, authUser) : undefined,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Verification error.' });
+    }
+  });
+
+  // Submit Direct UPI UTR reference (Parent/Student OR Public Payment Link)
+  app.post('/api/payments/submit-utr', (req: AuthedRequest, res) => {
+    try {
+      const body = (req.body || {}) as {
+        schoolId?: string;
+        studentId?: string;
+        amount?: number;
+        utrNumber?: string;
+        paymentLinkToken?: string;
+      };
+      const utr = String(body.utrNumber || '').trim().toUpperCase();
+      const amount = Math.round(Number(body.amount) || 0);
+      if (!/^[A-Z0-9]{8,30}$/.test(utr)) {
+        res.status(400).json({ error: 'Enter a valid 8–30 character alphanumeric UPI UTR / Reference ID.' });
+        return;
+      }
+      if (!Number.isFinite(amount) || amount < 1 || amount > 500000) {
+        res.status(400).json({ error: 'Enter a valid payment amount between ₹1 and ₹5,00,000.' });
+        return;
+      }
+
+      const header = req.headers.authorization || '';
+      const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+      const payload = token ? verifyToken(token) : null;
+
+      let schoolId = DEFAULT_SCHOOL_ID;
+      let authUser: AuthUserPublic | undefined;
+      let studentId = String(body.studentId || '').trim();
+      let linkToken: string | undefined;
+
+      if (payload && payload.role !== 'super_admin') {
+        schoolId = payload.schoolId || DEFAULT_SCHOOL_ID;
+        const dbAuth = loadDatabase(schoolId);
+        const u = dbAuth.Users.find((usr) => usr.id === payload.userId && usr.active);
+        if (!u) {
+          res.status(401).json({ error: 'Session invalid.' });
+          return;
+        }
+        authUser = sanitizeUser(u, { schoolId, schoolName: dbAuth.Settings.schoolName });
+      } else if (body.paymentLinkToken) {
+        const reg = loadSaasRegistry();
+        const candidateIds = body.schoolId
+          ? [findSchoolByIdOrCode(reg, body.schoolId)?.id || DEFAULT_SCHOOL_ID]
+          : reg.Schools.map((s) => s.id);
+        let foundLink: FeePaymentLinkRecord | undefined;
+        for (const cid of candidateIds) {
+          const dbTry = loadDatabase(cid);
+          const l = (dbTry.FeePaymentLinks || []).find((x) => x.token === body.paymentLinkToken);
+          if (l) {
+            schoolId = cid;
+            foundLink = l;
+            break;
+          }
+        }
+        if (!foundLink || foundLink.status !== 'Active') {
+          res.status(404).json({ error: 'Valid active payment link not found.' });
+          return;
+        }
+        studentId = foundLink.studentId;
+        linkToken = foundLink.token;
+      } else {
+        res.status(401).json({ error: 'Authentication or valid payment link is required.' });
+        return;
+      }
+
+      const db = loadDatabase(schoolId);
+      const student = db.Students.find((s) => s.id === studentId);
+      if (!student) {
+        res.status(404).json({ error: 'Student not found.' });
+        return;
+      }
+      if (authUser?.role === 'parent') {
+        const parent = db.Parents.find((p) => p.id === authUser!.entityId);
+        if (!parent || !parent.studentIds.includes(student.id)) {
+          res.status(403).json({ error: 'Forbidden.' });
+          return;
+        }
+      } else if (authUser?.role === 'student' && authUser.entityId !== student.id) {
+        res.status(403).json({ error: 'Forbidden.' });
+        return;
+      }
+
+      const orderRecord: OnlinePaymentOrderRecord = {
+        id: generateId('OPO'),
+        orderId: generateId('UPI'),
+        schoolId,
+        purpose: 'fee_payment',
+        gateway: 'direct_upi',
+        amount,
+        currency: 'INR',
+        status: 'pending_verification',
+        studentId: student.id,
+        studentName: student.name,
+        admissionNo: student.admissionNo,
+        payerName: authUser?.displayName || student.fatherName || student.name,
+        payerMobile: authUser?.mobile || student.mobile,
+        transactionRef: utr,
+        paymentLinkToken: linkToken,
+        createdByUserId: authUser?.id,
+        createdAt: new Date().toISOString(),
+      };
+      db.OnlinePaymentOrders = [orderRecord, ...(db.OnlinePaymentOrders || [])].slice(0, 500);
+      appendAudit(
+        db,
+        authUser?.id || 'PAYLINK',
+        authUser?.role || 'parent',
+        'SUBMIT_UPI_UTR',
+        'FeeCollection',
+        `Submitted Direct UPI UTR ${utr} for ${student.name} (Rs. ${amount}) awaiting office verification.`
+      );
+      saveDatabase(db, schoolId);
+      res.status(201).json({
+        order: orderRecord,
+        state: authUser ? scopeDatabaseForUser(db, authUser) : undefined,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to submit UTR.' });
+    }
+  });
+
+  // Admin: Verify a pending Direct UPI UTR submission, issue Fee Receipt, & auto-send WhatsApp PDF
+  app.post('/api/payments/approve-utr', requireAuth, requirePermission('fees_collect'), (req: AuthedRequest, res) => {
+    const authUser = req.authUser!;
+    if (authUser.role !== 'admin') {
+      res.status(403).json({ error: 'Only school administrators can approve UTR fee receipts.' });
+      return;
+    }
+    const { orderId } = (req.body || {}) as { orderId?: string };
+    const schoolId = authUser.schoolId || DEFAULT_SCHOOL_ID;
+    const db = loadDatabase(schoolId);
+    const order = (db.OnlinePaymentOrders || []).find((o) => o.id === orderId || o.orderId === orderId);
+    if (!order || order.purpose !== 'fee_payment' || !order.studentId) {
+      res.status(404).json({ error: 'Pending UPI payment submission not found.' });
+      return;
+    }
+    if (order.status === 'paid') {
+      res.status(409).json({ error: 'This UTR payment has already been verified and receipted.' });
+      return;
+    }
+    const student = db.Students.find((s) => s.id === order.studentId);
+    if (!student) {
+      res.status(404).json({ error: 'Student not found.' });
+      return;
+    }
+
+    const maxReceiptNum = db.FeeCollection.reduce((max, c) => {
+      const m = /(\d+)$/.exec(c.receiptNo);
+      const n = m ? Number(m[1]) : 1000;
+      return n > max ? n : max;
+    }, 1000);
+    let nextRecNum = Math.max(1001, maxReceiptNum + 1);
+    while (db.FeeCollection.some((c) => c.receiptNo === String(nextRecNum))) {
+      nextRecNum += 1;
+    }
+    const receiptNo = String(nextRecNum);
+    const receipt: ErpDatabase['FeeCollection'][number] = {
+      id: generateId('COL'),
+      receiptNo,
+      idempotencyKey: `UTR-${order.orderId}`,
+      studentId: student.id,
+      admissionNo: student.admissionNo,
+      studentName: student.name,
+      className: student.className,
+      month: 'Online Fee Payment',
+      monthCountLabel: 'UPI UTR Verified',
+      particulars: [{ label: 'Online School Fee (UPI UTR)', amount: order.amount }],
+      totalFeeSnapshot: order.amount,
+      discountSnapshot: 0,
+      balanceSnapshot: 0,
+      amountPaid: order.amount,
+      paymentMode: 'UPI',
+      paymentDate: new Date().toISOString().slice(0, 10),
+      gatewayOrderId: order.orderId,
+      gatewayPaymentId: order.transactionRef,
+      gatewayProvider: 'direct_upi',
+      receivedBy: authUser.displayName,
+      remarks: `Verified UPI UTR: ${order.transactionRef || order.orderId}`,
+      createdAt: new Date().toISOString(),
+    };
+    order.status = 'paid';
+    order.receiptNo = receiptNo;
+    order.verifiedAt = new Date().toISOString();
+    db.FeeCollection.push(receipt);
+
+    const summaryAfter = computeStudentFeeSummary(db, student);
+    receipt.balanceSnapshot = summaryAfter.pendingAmount;
+
+    if (order.paymentLinkToken && Array.isArray(db.FeePaymentLinks)) {
+      const linkRec = db.FeePaymentLinks.find((l) => l.token === order.paymentLinkToken);
+      if (linkRec) {
+        linkRec.status = 'Paid';
+        linkRec.paidAt = new Date().toISOString();
+        linkRec.receiptNo = receiptNo;
+        linkRec.receiptId = receipt.id;
+        linkRec.gatewayOrderId = order.orderId;
+        linkRec.gatewayPaymentId = order.transactionRef;
+      }
+    }
+
+    appendAudit(
+      db,
+      authUser.id,
+      authUser.role,
+      'APPROVE_UPI_UTR',
+      'FeeCollection',
+      `Approved UPI UTR ${order.transactionRef} for ${student.name} (Rs. ${order.amount}) · Receipt #${receiptNo}`
+    );
+    saveDatabase(db, schoolId);
+
+    const { pdfUrl, receiptMsg } = dispatchFeeReceiptWhatsAppBackground({
+      origin: getRequestOrigin(req),
+      schoolId,
+      db,
+      receipt,
+      student,
+      pendingBalance: summaryAfter.pendingAmount,
+      actorName: authUser.displayName,
+    });
+
+    res.json({
+      receipt,
+      order,
+      pdfUrl,
+      whatsappText: receiptMsg,
+      state: scopeDatabaseForUser(db, authUser),
+    });
   });
 
   app.put('/api/settings/upi-id', requireAuth, requirePermission('settings', 'fees_collect'), (req: AuthedRequest, res) => {

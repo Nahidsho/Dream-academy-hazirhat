@@ -154,6 +154,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
   }, []);
 
   useEffect(() => {
+    setRole(initialRole);
+  }, [initialRole]);
+
+  useEffect(() => {
     if (role === 'admin') setUsername(status.portalHints.adminUsername);
     else if (role === 'teacher') setUsername(status.portalHints.sampleTeacherCode || '');
     else if (role === 'parent') setUsername(status.portalHints.sampleParentMobile || '');

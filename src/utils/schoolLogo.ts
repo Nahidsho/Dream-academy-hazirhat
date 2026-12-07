@@ -98,3 +98,64 @@ export function optimizeImageFileToDataUrl(
     reader.readAsDataURL(file);
   });
 }
+
+export function getSchoolAppIconUrl(
+  source?: (SchoolTitleImageLike & { appIconImage?: string | null }) | null
+): string {
+  const icon = (source?.appIconImage || '').trim();
+  if (icon) return icon;
+  const small = (source?.smallTitleImage || '').trim();
+  if (small) return small;
+  const large = (source?.largeTitleImage || '').trim();
+  if (large) return large;
+  return '/pwa-512x512.png';
+}
+
+/**
+ * Converts any uploaded image file into a crisp square 512x512 PNG Data URL
+ * suitable for Android launcher icons, Web App Manifest, and Play Store listing.
+ */
+export function optimizeSquarePngAppIcon(file: File, size = 512): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      reject(new Error('Please select a valid image file (PNG, JPG, WebP, or SVG).'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image file.'));
+    reader.onload = () => {
+      const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!rawDataUrl) {
+        reject(new Error('Empty image file.'));
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => reject(new Error('Unable to decode uploaded icon image.'));
+      img.onload = () => {
+        const srcW = img.naturalWidth || img.width || 1;
+        const srcH = img.naturalHeight || img.height || 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas context unavailable.'));
+          return;
+        }
+        ctx.clearRect(0, 0, size, size);
+        // Contain with clean padding inside square icon
+        const padding = Math.round(size * 0.04);
+        const avail = size - padding * 2;
+        const scale = Math.min(avail / srcW, avail / srcH);
+        const drawW = Math.max(1, Math.round(srcW * scale));
+        const drawH = Math.max(1, Math.round(srcH * scale));
+        const offsetX = Math.round((size - drawW) / 2);
+        const offsetY = Math.round((size - drawH) / 2);
+        ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+        resolve(canvas.toDataURL('image/png'));
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import JSZip from 'jszip';
+import QRCode from 'qrcode';
 import {
   Bell,
   Check,
@@ -9,20 +10,31 @@ import {
   CreditCard,
   Database,
   Download,
+  ExternalLink,
   Image as ImageIcon,
   KeyRound,
+  MessageCircle,
   QrCode,
+  Send,
   Smartphone,
   Trash2,
   Upload,
+  UserCheck,
+  Users,
 } from 'lucide-react';
-import QRCode from 'qrcode';
 import type { AuthUserPublic, ErpDatabase } from '../types/erp';
-import { apiRequest, formatDateIN, formatINR, getClassNames, toCsv } from '../utils/format';
+import { apiRequest, formatDateIN, getClassNames, toCsv } from '../utils/format';
 import { buildGasProjectFiles } from '../utils/gasGenerator';
-import { getSchoolLogoUrl, optimizeImageFileToDataUrl } from '../utils/schoolLogo';
+import {
+  getSchoolAppIconUrl,
+  getSchoolLogoUrl,
+  optimizeImageFileToDataUrl,
+  optimizeSquarePngAppIcon,
+} from '../utils/schoolLogo';
 import { DeletedDataRecordPanel } from './DeletedDataRecordPanel';
+import { IndianPaymentGatewaysSettings } from './IndianPaymentGatewaysSettings';
 import { PushNotificationBroadcast } from './PushNotificationBroadcast';
+import { WhatsAppApiView } from './WhatsAppApiView';
 
 interface SettingsAndBackupViewProps {
   user: AuthUserPublic;
@@ -49,7 +61,8 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
 }) => {
   const isAdmin = user.role === 'admin';
   const classNames = useMemo(() => getClassNames(data), [data]);
-  const [tab, setTab] = useState<'backup' | 'gas' | 'users' | 'school' | 'phonepe' | 'deleted' | 'audit' | 'apprelease' | 'push'>(() => {
+  const [tab, setTab] = useState<'backup' | 'gas' | 'users' | 'school' | 'phonepe' | 'deleted' | 'audit' | 'apprelease' | 'push' | 'whatsapp'>(() => {
+    if (initialSubTab === 'gateways') return 'phonepe';
     if (
       isAdmin &&
       (initialSubTab === 'backup' ||
@@ -59,7 +72,8 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
         initialSubTab === 'deleted' ||
         initialSubTab === 'audit' ||
         initialSubTab === 'apprelease' ||
-        initialSubTab === 'push')
+        initialSubTab === 'push' ||
+        initialSubTab === 'whatsapp')
     ) {
       return initialSubTab as any;
     }
@@ -68,7 +82,9 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
   });
 
   useEffect(() => {
-    if (
+    if (isAdmin && initialSubTab === 'gateways') {
+      setTab('phonepe');
+    } else if (
       isAdmin &&
       (initialSubTab === 'backup' ||
         initialSubTab === 'gas' ||
@@ -77,7 +93,8 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
         initialSubTab === 'deleted' ||
         initialSubTab === 'audit' ||
         initialSubTab === 'apprelease' ||
-        initialSubTab === 'push')
+        initialSubTab === 'push' ||
+        initialSubTab === 'whatsapp')
     ) {
       setTab(initialSubTab as any);
     } else if (initialSubTab === 'users') {
@@ -109,17 +126,6 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
     enableEnquiryPayment: data.Settings?.enableEnquiryPayment ?? true,
   });
 
-  // PhonePe individual school gateway form
-  const [phonepeForm, setPhonepeForm] = useState({
-    upiId: data.Settings?.upiId || '',
-    phonepeMerchantName: data.Settings?.phonepeMerchantName || '',
-    phonepeNumber: data.Settings?.phonepeNumber || '',
-    admissionEnquiryFee: String(data.Settings?.admissionEnquiryFee ?? 200),
-    enableEnquiryPayment: data.Settings?.enableEnquiryPayment ?? true,
-  });
-  const [phonepeTestQr, setPhonepeTestQr] = useState<string>('');
-  const [copiedUpiInSettings, setCopiedUpiInSettings] = useState(false);
-
   useEffect(() => {
     if (!data.Settings) return;
     const s = data.Settings;
@@ -141,37 +147,7 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
       admissionEnquiryFee: String(s.admissionEnquiryFee ?? 200),
       enableEnquiryPayment: s.enableEnquiryPayment ?? true,
     });
-    setPhonepeForm({
-      upiId: s.upiId || '',
-      phonepeMerchantName: s.phonepeMerchantName || '',
-      phonepeNumber: s.phonepeNumber || '',
-      admissionEnquiryFee: String(s.admissionEnquiryFee ?? 200),
-      enableEnquiryPayment: s.enableEnquiryPayment ?? true,
-    });
   }, [data.Settings]);
-
-  // Live test QR code generator for PhonePe configuration preview
-  useEffect(() => {
-    const upi = (phonepeForm.upiId || schoolForm.upiId || '').trim();
-    if (!upi) {
-      setPhonepeTestQr('');
-      return;
-    }
-    const name = encodeURIComponent(
-      phonepeForm.phonepeMerchantName.trim() || schoolForm.schoolName || 'School Payee'
-    );
-    const amt = phonepeForm.admissionEnquiryFee || '200';
-    const upiUrl = `upi://pay?pa=${encodeURIComponent(upi)}&pn=${name}&am=${amt}&cu=INR&tn=Admission+Enquiry+Fee`;
-    QRCode.toDataURL(upiUrl, { width: 220, margin: 1 })
-      .then((url) => setPhonepeTestQr(url))
-      .catch(() => setPhonepeTestQr(''));
-  }, [
-    phonepeForm.upiId,
-    phonepeForm.phonepeMerchantName,
-    phonepeForm.admissionEnquiryFee,
-    schoolForm.upiId,
-    schoolForm.schoolName,
-  ]);
 
   // Password management
   const [ownPass, setOwnPass] = useState({ currentPassword: '', newPassword: '' });
@@ -185,6 +161,142 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
   const [demoMode, setDemoMode] = useState<'all_classes' | 'single_class'>('all_classes');
   const [demoClass, setDemoClass] = useState(classNames[0] || 'Nursery');
   const [demoPerClass, setDemoPerClass] = useState('3');
+  const [copiedShareKey, setCopiedShareKey] = useState<string | null>(null);
+  const [appIconBusy, setAppIconBusy] = useState(false);
+  const [waBroadcastBusy, setWaBroadcastBusy] = useState<'all_parents' | 'all_teachers' | null>(null);
+  const [playStoreMeta, setPlayStoreMeta] = useState<{
+    subdomain: string;
+    appIconUrl?: string;
+    hasCustomAppIcon?: boolean;
+    apps: {
+      parent: {
+        appName: string;
+        packageName: string;
+        publishStatus: string;
+        playStoreUrl: string;
+        startUrl: string;
+      };
+      teacher: {
+        appName: string;
+        packageName: string;
+        publishStatus: string;
+        playStoreUrl: string;
+        startUrl: string;
+      };
+    };
+  } | null>(null);
+  const [appQrCodes, setAppQrCodes] = useState<{ parent: string; teacher: string }>({
+    parent: '',
+    teacher: '',
+  });
+
+  const refreshPlayStoreMeta = () => {
+    if (!isAdmin) return;
+    const schoolParam = user.schoolId ? `?school=${encodeURIComponent(user.schoolId)}` : '';
+    apiRequest<{
+      subdomain: string;
+      appIconUrl?: string;
+      hasCustomAppIcon?: boolean;
+      apps: {
+        parent: { appName: string; packageName: string; publishStatus: string; playStoreUrl: string; startUrl: string };
+        teacher: { appName: string; packageName: string; publishStatus: string; playStoreUrl: string; startUrl: string };
+      };
+    }>(`/api/apps/playstore-status${schoolParam}`)
+      .then((res) => {
+        setPlayStoreMeta(res);
+      })
+      .catch(() => {
+        setPlayStoreMeta(null);
+      });
+  };
+
+  useEffect(() => {
+    if (!isAdmin || tab !== 'apprelease') return;
+    refreshPlayStoreMeta();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdmin, tab, user.schoolId]);
+
+  const handleSaveCustomAppIcon = async (iconValue: string) => {
+    setAppIconBusy(true);
+    setErr('');
+    setMsg('');
+    try {
+      const res = await apiRequest<{ state: Partial<ErpDatabase> }>(
+        '/api/settings/app-icon',
+        { method: 'PUT', body: JSON.stringify({ appIconImage: iconValue }) },
+        token
+      );
+      onStateUpdate(res.state);
+      refreshPlayStoreMeta();
+      setMsg(iconValue ? 'App logo updated for Parent & Teacher apps.' : 'Reset app logo to default.');
+    } catch (error: unknown) {
+      setErr(error instanceof Error ? error.message : 'Unable to save app logo.');
+    } finally {
+      setAppIconBusy(false);
+    }
+  };
+
+  const handleBroadcastAppLinkApi = async (
+    audience: 'all_parents' | 'all_teachers',
+    shareText: string
+  ) => {
+    setWaBroadcastBusy(audience);
+    setErr('');
+    setMsg('');
+    try {
+      const res = await apiRequest<{
+        sentCount: number;
+        total: number;
+        state: Partial<ErpDatabase>;
+      }>(
+        '/api/whatsapp/broadcast',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            audience,
+            message: shareText,
+            category: 'App Link',
+          }),
+        },
+        token
+      );
+      onStateUpdate(res.state);
+      setMsg(
+        `App link broadcast via WhatsApp API: delivered to ${res.sentCount}/${res.total} ${
+          audience === 'all_parents' ? 'parents' : 'teachers'
+        }.`
+      );
+    } catch (error: unknown) {
+      setErr(error instanceof Error ? error.message : 'Unable to send WhatsApp API broadcast.');
+    } finally {
+      setWaBroadcastBusy(null);
+    }
+  };
+
+  const schoolShareSlug = playStoreMeta?.subdomain || user.schoolId || '';
+  const originUrl = typeof window !== 'undefined' ? window.location.origin : '';
+  const parentDirectUrl =
+    playStoreMeta?.apps.parent.playStoreUrl && playStoreMeta.apps.parent.publishStatus === 'Published'
+      ? playStoreMeta.apps.parent.playStoreUrl
+      : `${originUrl}${playStoreMeta?.apps.parent.startUrl || (schoolShareSlug ? `/?school=${encodeURIComponent(schoolShareSlug)}&role=parent&portal=login` : '/?role=parent&portal=login')}`;
+  const teacherDirectUrl =
+    playStoreMeta?.apps.teacher.playStoreUrl && playStoreMeta.apps.teacher.publishStatus === 'Published'
+      ? playStoreMeta.apps.teacher.playStoreUrl
+      : `${originUrl}${playStoreMeta?.apps.teacher.startUrl || (schoolShareSlug ? `/?school=${encodeURIComponent(schoolShareSlug)}&role=teacher&portal=login` : '/?role=teacher&portal=login')}`;
+
+  useEffect(() => {
+    if (!isAdmin || tab !== 'apprelease') return;
+    let active = true;
+    Promise.all([
+      QRCode.toDataURL(parentDirectUrl, { width: 140, margin: 1 }).catch(() => ''),
+      QRCode.toDataURL(teacherDirectUrl, { width: 140, margin: 1 }).catch(() => ''),
+    ]).then(([pQr, tQr]) => {
+      if (active) setAppQrCodes({ parent: pQr, teacher: tQr });
+    });
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, tab, parentDirectUrl, teacherDirectUrl]);
 
   const downloadBlob = (blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
@@ -345,43 +457,6 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
     }
   };
 
-  const handleSavePhonepe = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setErr('');
-    setMsg('');
-    try {
-      const res = await apiRequest<{ state: Partial<ErpDatabase> }>(
-        '/api/settings/phonepe',
-        {
-          method: 'PUT',
-          body: JSON.stringify({
-            upiId: phonepeForm.upiId.trim(),
-            phonepeMerchantName: phonepeForm.phonepeMerchantName.trim(),
-            phonepeNumber: phonepeForm.phonepeNumber.trim(),
-            admissionEnquiryFee: Math.max(0, Number(phonepeForm.admissionEnquiryFee) || 0),
-            enableEnquiryPayment: phonepeForm.enableEnquiryPayment,
-          }),
-        },
-        token
-      );
-      onStateUpdate(res.state);
-      setSchoolForm((prev) => ({
-        ...prev,
-        upiId: phonepeForm.upiId.trim(),
-        phonepeMerchantName: phonepeForm.phonepeMerchantName.trim(),
-        phonepeNumber: phonepeForm.phonepeNumber.trim(),
-        admissionEnquiryFee: phonepeForm.admissionEnquiryFee,
-        enableEnquiryPayment: phonepeForm.enableEnquiryPayment,
-      }));
-      setMsg('PhonePe UPI Payment Gateway settings saved successfully for this school.');
-    } catch (error: unknown) {
-      setErr(error instanceof Error ? error.message : 'PhonePe settings update failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleChangeOwnPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -462,12 +537,12 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
               onClick={() => setTab('phonepe')}
               className={`px-3.5 py-2 text-xs font-medium rounded-md whitespace-nowrap flex items-center gap-1.5 transition-colors ${
                 tab === 'phonepe'
-                  ? 'bg-[#5f259f] text-white shadow-sm font-semibold'
-                  : 'text-purple-900 hover:bg-purple-100 hover:text-purple-950 font-medium'
+                  ? 'bg-blue-700 text-white shadow-sm font-semibold'
+                  : 'text-slate-700 hover:bg-slate-200/70 font-medium'
               }`}
             >
-              <Smartphone className="w-3.5 h-3.5" />
-              <span>PhonePe Gateway</span>
+              <CreditCard className="w-3.5 h-3.5" />
+              <span>Indian Payment Gateways</span>
             </button>
             <button
               type="button"
@@ -480,6 +555,18 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
             >
               <Bell className="w-3.5 h-3.5" />
               <span>Push Notifications</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('whatsapp')}
+              className={`px-3.5 py-2 text-xs font-medium rounded-md whitespace-nowrap flex items-center gap-1.5 ${
+                tab === 'whatsapp'
+                  ? 'bg-emerald-700 text-white shadow-sm font-semibold'
+                  : 'text-emerald-800 hover:bg-emerald-50 font-medium'
+              }`}
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>WhatsApp API</span>
             </button>
           </>
         )}
@@ -1025,218 +1112,17 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
         </div>
       )}
 
-      {/* INDIVIDUAL SCHOOL PHONEPE PAYMENT GATEWAY */}
+      {/* INDIAN PAYMENT GATEWAYS CONFIGURATION */}
       {tab === 'phonepe' && isAdmin && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <form
-            onSubmit={handleSavePhonepe}
-            className="lg:col-span-7 bg-white border border-purple-200 rounded-xl p-6 space-y-5"
-          >
-            <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-[#5f259f] text-white flex items-center justify-center font-bold text-lg shadow-xs shrink-0">
-                  पे
-                </div>
-                <div>
-                  <h3 className="font-display text-base font-bold text-slate-900">
-                    Individual School PhonePe Payment Gateway
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Configure this school&apos;s own PhonePe / UPI account for the public Admission Enquiry Form.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-purple-50/70 border border-purple-200 flex items-center justify-between gap-4">
-              <div>
-                <div className="text-xs font-bold text-slate-900">
-                  Enable PhonePe Payment on Admission Enquiry Form
-                </div>
-                <div className="text-[11px] text-slate-600 mt-0.5">
-                  When enabled, parents applying online for {schoolForm.schoolName} can pay the registration fee via PhonePe QR or mobile deep link.
-                </div>
-              </div>
-              <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                <input
-                  type="checkbox"
-                  checked={phonepeForm.enableEnquiryPayment}
-                  onChange={(e) =>
-                    setPhonepeForm({ ...phonepeForm, enableEnquiryPayment: e.target.checked })
-                  }
-                  className="sr-only peer"
-                />
-                <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#5f259f]" />
-              </label>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-800 mb-1">
-                  School PhonePe / UPI ID *
-                </label>
-                <input
-                  type="text"
-                  required={phonepeForm.enableEnquiryPayment}
-                  value={phonepeForm.upiId}
-                  onChange={(e) => setPhonepeForm({ ...phonepeForm, upiId: e.target.value.trim() })}
-                  placeholder="e.g. 9864078312@ybl or schoolname@axl"
-                  className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-[#5f259f]"
-                />
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Payments from this school&apos;s Admission Enquiry Form go directly to this UPI ID.
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 mb-1">
-                  PhonePe Merchant / School Payee Name
-                </label>
-                <input
-                  type="text"
-                  value={phonepeForm.phonepeMerchantName}
-                  onChange={(e) =>
-                    setPhonepeForm({ ...phonepeForm, phonepeMerchantName: e.target.value })
-                  }
-                  placeholder={schoolForm.schoolName || 'School Account Name'}
-                  className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5f259f]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 mb-1">
-                  PhonePe Registered Mobile No.
-                </label>
-                <input
-                  type="tel"
-                  value={phonepeForm.phonepeNumber}
-                  onChange={(e) =>
-                    setPhonepeForm({
-                      ...phonepeForm,
-                      phonepeNumber: e.target.value.replace(/[^\d+\s-]/g, ''),
-                    })
-                  }
-                  placeholder="e.g. 9864078312"
-                  className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-[#5f259f]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 mb-1">
-                  Admission Enquiry Registration Fee (Rs.)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step={10}
-                  value={phonepeForm.admissionEnquiryFee}
-                  onChange={(e) =>
-                    setPhonepeForm({ ...phonepeForm, admissionEnquiryFee: e.target.value })
-                  }
-                  className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg font-mono font-bold text-[#5f259f] focus:outline-none focus:ring-2 focus:ring-[#5f259f]"
-                />
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Set 0 if enquiry registration is free for this school.
-                </p>
-              </div>
-            </div>
-
-            <div className="pt-2 flex flex-wrap items-center gap-3">
-              <button
-                type="submit"
-                disabled={busy}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#5f259f] hover:bg-[#4b1c80] text-white text-xs font-semibold transition-colors"
-              >
-                <CreditCard className="w-4 h-4" />
-                <span>{busy ? 'Saving...' : 'Save PhonePe Gateway Settings'}</span>
-              </button>
-            </div>
-          </form>
-
-          {/* Live QR Code Preview for Individual School */}
-          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between space-y-4">
-            <div>
-              <div className="flex items-center justify-between">
-                <h4 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <QrCode className="w-4 h-4 text-[#5f259f]" />
-                  <span>Live Parent Payment QR Preview</span>
-                </h4>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                    phonepeForm.enableEnquiryPayment
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  {phonepeForm.enableEnquiryPayment ? 'Active on Website' : 'Disabled'}
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 mt-1">
-                Preview of the PhonePe QR code displayed on {schoolForm.schoolName}&apos;s Admission Enquiry Form.
-              </p>
-            </div>
-
-            <div className="p-5 rounded-xl border border-purple-200 bg-linear-to-b from-purple-50/70 to-white flex flex-col items-center text-center space-y-3">
-              <div className="text-xs font-bold text-slate-900">
-                {phonepeForm.phonepeMerchantName.trim() || schoolForm.schoolName}
-              </div>
-
-              {phonepeTestQr ? (
-                <div className="p-2.5 bg-white rounded-xl border border-purple-200 shadow-xs">
-                  <img
-                    src={phonepeTestQr}
-                    alt="School PhonePe QR Preview"
-                    className="w-40 h-40 object-contain"
-                  />
-                </div>
-              ) : (
-                <div className="w-40 h-40 rounded-xl border border-dashed border-slate-300 bg-slate-50 flex flex-col items-center justify-center text-xs text-slate-400 p-4">
-                  <QrCode className="w-8 h-8 mb-2 text-slate-300" />
-                  <span>Enter a School UPI ID to preview QR</span>
-                </div>
-              )}
-
-              <div className="text-lg font-bold font-mono text-[#5f259f]">
-                {formatINR(Math.max(0, Number(phonepeForm.admissionEnquiryFee) || 0))}
-              </div>
-
-              {phonepeForm.upiId && (
-                <div className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-purple-100/80 text-purple-950 font-mono text-xs">
-                  <span>{phonepeForm.upiId}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(phonepeForm.upiId);
-                      setCopiedUpiInSettings(true);
-                      setTimeout(() => setCopiedUpiInSettings(false), 1800);
-                    }}
-                    className="p-0.5 hover:text-[#5f259f]"
-                    title="Copy UPI ID"
-                  >
-                    {copiedUpiInSettings ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-600" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                </div>
-              )}
-
-              {phonepeForm.phonepeNumber && (
-                <div className="text-[11px] text-slate-600 font-mono">
-                  PhonePe No: {phonepeForm.phonepeNumber}
-                </div>
-              )}
-            </div>
-
-            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-start gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-              <span>
-                Each school tenant stores its own independent PhonePe UPI ID and fee amount. Parents paying via PhonePe submit their 12-digit UTR reference, which appears in Students → Website Enquiries.
-              </span>
-            </div>
-          </div>
-        </div>
+        <IndianPaymentGatewaysSettings
+          data={data}
+          token={token}
+          onStateUpdate={onStateUpdate}
+          onFeedback={(successMsg, errMsg) => {
+            setMsg(successMsg);
+            setErr(errMsg || '');
+          }}
+        />
       )}
 
       {/* PASSWORD & USER PORTAL ACCOUNTS */}
@@ -1398,115 +1284,391 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
           <div className="border-b border-slate-200 pb-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div>
               <h3 className="font-display text-base font-bold text-slate-900">
-                Release &amp; Share Parent &amp; Teacher Apps
+                App Logo, Download Links &amp; Share Center
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Generate direct download links, WhatsApp share messages, and install instructions for parents and teachers.
+                Customize your school&apos;s Parent &amp; Teacher Android app logo and share direct download links or QR codes.
               </p>
             </div>
-            <span className="bg-emerald-100 text-emerald-800 font-bold text-xs px-3 py-1 rounded-full">
-              {data.Settings?.schoolName || 'School ERP'} Mobile Edition
+            <span className="bg-slate-100 text-slate-800 border border-slate-200 font-semibold text-xs px-3 py-1 rounded-lg whitespace-nowrap">
+              {data.Settings?.schoolName || 'School ERP'} Mobile Apps
             </span>
           </div>
 
+          {/* App Launcher Logo Customizer */}
+          {(() => {
+            const activeIconSrc = getSchoolAppIconUrl(data.Settings);
+            return (
+              <div className="border border-slate-200 bg-slate-50/70 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-4">
+                  <div className="w-16 h-16 rounded-2xl border border-slate-300 bg-white p-1 flex items-center justify-center shrink-0 overflow-hidden shadow-xs">
+                    <img
+                      src={activeIconSrc}
+                      alt="School Mobile App Logo"
+                      className="w-full h-full object-contain rounded-xl"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <h4 className="text-sm font-bold text-slate-900">
+                      Parent &amp; Teacher App Logo (Launcher Icon)
+                    </h4>
+                    <p className="text-xs text-slate-600 max-w-xl">
+                      Upload any square PNG/JPG logo. It automatically updates the installed Android home screen icon, Web App Manifest, and Super Admin&apos;s Google Play Store build pack.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold text-xs cursor-pointer whitespace-nowrap transition-colors">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{appIconBusy ? 'Saving...' : 'Change App Logo'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                      disabled={appIconBusy}
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        try {
+                          setAppIconBusy(true);
+                          const png512 = await optimizeSquarePngAppIcon(file, 512);
+                          await handleSaveCustomAppIcon(png512);
+                        } catch (error: unknown) {
+                          setErr(error instanceof Error ? error.message : 'Unable to process app logo.');
+                          setAppIconBusy(false);
+                        }
+                      }}
+                    />
+                  </label>
+
+                  {data.Settings?.smallTitleImage && (
+                    <button
+                      type="button"
+                      disabled={appIconBusy}
+                      onClick={() => handleSaveCustomAppIcon(data.Settings?.smallTitleImage || '')}
+                      className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold text-xs whitespace-nowrap cursor-pointer"
+                    >
+                      Use School Logo
+                    </button>
+                  )}
+
+                  {data.Settings?.appIconImage && (
+                    <button
+                      type="button"
+                      disabled={appIconBusy}
+                      onClick={() => handleSaveCustomAppIcon('')}
+                      className="px-3 py-2 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-red-700 font-semibold text-xs whitespace-nowrap cursor-pointer"
+                    >
+                      Reset Default
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {/* Parent App Share Card */}
-            <div className="border border-blue-200 bg-gradient-to-br from-blue-50/50 to-white rounded-xl p-5 space-y-4">
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-xl bg-blue-700 text-white flex items-center justify-center font-bold text-lg shadow-sm">
-                  📱
-                </div>
-                <div>
-                  <h4 className="font-bold text-sm text-slate-900">Parent &amp; Student Portal App</h4>
-                  <p className="text-xs text-slate-500">For viewing attendance, results &amp; paying fees online</p>
-                </div>
-              </div>
+            {(() => {
+              const pInfo = playStoreMeta?.apps.parent;
+              const isPublished = pInfo?.publishStatus === 'Published' && Boolean(pInfo?.playStoreUrl);
+              const shareText = `Dear Parent, install the official ${data.Settings?.schoolName || 'School'} Parent App on your Android phone to check attendance, exam marks & pay fees online via Razorpay/PhonePe/UPI: ${parentDirectUrl}`;
+              const activeIconSrc = getSchoolAppIconUrl(data.Settings);
+              return (
+                <div className="border border-blue-200 bg-blue-50/30 rounded-xl p-5 space-y-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <img
+                        src={activeIconSrc}
+                        alt="Parent App Logo"
+                        className="w-12 h-12 rounded-xl border border-blue-200 bg-white object-contain p-0.5 shrink-0"
+                      />
+                      <div>
+                        <h4 className="font-bold text-sm text-slate-900">
+                          {pInfo?.appName || 'Parent & Student App'}
+                        </h4>
+                        <p className="text-xs text-slate-500">
+                          Attendance, exam marks &amp; online fee payment
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded border whitespace-nowrap ${
+                        isPublished
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-slate-100 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {isPublished ? 'Play Store Live' : pInfo?.publishStatus || 'PWA Ready'}
+                    </span>
+                  </div>
 
-              <div className="bg-white border border-blue-100 rounded-lg p-3.5 space-y-2 text-xs">
-                <div className="font-semibold text-slate-700">WhatsApp Instant Share Message:</div>
-                <div className="bg-slate-50 p-2.5 rounded font-mono text-[11px] text-slate-600 leading-relaxed border border-slate-200 select-all">
-                  &ldquo;Dear Parent, install the official {data.Settings?.schoolName || 'School'} Parent &amp; Fee Payment App on your Android phone to check student attendance, report cards, and pay fees via PhonePe/GPay instantly: {window.location.origin}/?role=parent&rdquo;
+                  <div className="flex items-center gap-3 bg-white border border-blue-100 rounded-lg p-3">
+                    <div className="w-20 h-20 rounded border border-slate-200 bg-white flex items-center justify-center shrink-0 overflow-hidden">
+                      {appQrCodes.parent ? (
+                        <img src={appQrCodes.parent} alt="Parent App QR" className="w-20 h-20 object-contain" />
+                      ) : (
+                        <QrCode className="w-7 h-7 text-slate-400" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1.5 text-xs">
+                      <div className="font-semibold text-slate-800">
+                        {isPublished ? 'Google Play Store Download Link:' : 'Parent App Direct Download Link:'}
+                      </div>
+                      <div className="font-mono text-[11px] text-blue-700 break-all line-clamp-2">
+                        {parentDirectUrl}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(parentDirectUrl);
+                            setCopiedShareKey('parent-url');
+                            setTimeout(() => setCopiedShareKey(null), 2000);
+                          }}
+                          className="text-[11px] font-semibold text-blue-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>{copiedShareKey === 'parent-url' ? 'Link Copied' : 'Copy Download Link'}</span>
+                        </button>
+                        {appQrCodes.parent && (
+                          <a
+                            href={appQrCodes.parent}
+                            download={`${schoolShareSlug || 'school'}-parent-app-qr.png`}
+                            className="text-[11px] font-semibold text-slate-600 hover:underline inline-flex items-center gap-1"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Save QR</span>
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-blue-100 rounded-lg p-3 space-y-1.5 text-xs">
+                    <div className="font-semibold text-slate-700">WhatsApp Share Message:</div>
+                    <div className="bg-slate-50 p-2.5 rounded font-mono text-[11px] text-slate-600 leading-relaxed border border-slate-200 select-all">
+                      {shareText}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <a
+                      href={`https://api.whatsapp.com/send?text=${encodeURIComponent(shareText)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      <span>Share on WhatsApp</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(shareText);
+                        setCopiedShareKey('parent');
+                        setTimeout(() => setCopiedShareKey(null), 2000);
+                      }}
+                      className="py-2 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold text-xs transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      {copiedShareKey === 'parent' ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedShareKey === 'parent' ? 'Copied' : 'Copy Text'}</span>
+                    </button>
+
+                    <a
+                      href={parentDirectUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full py-2 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                      <span>
+                        {isPublished
+                          ? 'Open Parent App on Google Play Store'
+                          : 'Open Parent App Download / Install Page'}
+                      </span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+
+                    {data.Settings?.whatsappApi?.enabled && (
+                      <button
+                        type="button"
+                        disabled={waBroadcastBusy !== null}
+                        onClick={() => handleBroadcastAppLinkApi('all_parents', shareText)}
+                        className="w-full py-2 px-3 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>
+                          {waBroadcastBusy === 'all_parents'
+                            ? 'Sending to All Parents...'
+                            : 'Auto-Send Link to All Parents (WhatsApp API)'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const text = `Dear Parent, install the official ${data.Settings?.schoolName || 'School'} Parent & Fee Payment App on your Android phone to check attendance and pay fees via PhonePe/GPay: ${window.location.origin}/?role=parent`;
-                    window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank');
-                  }}
-                  className="flex-1 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors"
-                >
-                  <span>Share via WhatsApp</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const text = `Dear Parent, install the official ${data.Settings?.schoolName || 'School'} Parent App: ${window.location.origin}/?role=parent`;
-                    navigator.clipboard?.writeText(text);
-                    alert('Parent App link copied to clipboard!');
-                  }}
-                  className="py-2 px-3 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold text-xs transition-colors flex items-center gap-1.5"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Copy Link</span>
-                </button>
-              </div>
-            </div>
+              );
+            })()}
 
             {/* Teacher App Share Card */}
-            <div className="border border-teal-200 bg-gradient-to-br from-teal-50/50 to-white rounded-xl p-5 space-y-4">
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-xl bg-teal-700 text-white flex items-center justify-center font-bold text-lg shadow-sm">
-                  👩‍🏫
-                </div>
-                <div>
-                  <h4 className="font-bold text-sm text-slate-900">Teacher &amp; Staff ERP App</h4>
-                  <p className="text-xs text-slate-500">For daily attendance, exam mark entry &amp; payroll</p>
-                </div>
-              </div>
+            {(() => {
+              const tInfo = playStoreMeta?.apps.teacher;
+              const isPublished = tInfo?.publishStatus === 'Published' && Boolean(tInfo?.playStoreUrl);
+              const shareText = `Dear Teacher/Staff, install the official ${data.Settings?.schoolName || 'School'} Teacher App on your phone to mark attendance & submit exam marks: ${teacherDirectUrl}`;
+              const activeIconSrc = getSchoolAppIconUrl(data.Settings);
+              return (
+                <div className="border border-teal-200 bg-teal-50/30 rounded-xl p-5 space-y-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <img
+                        src={activeIconSrc}
+                        alt="Teacher App Logo"
+                        className="w-12 h-12 rounded-xl border border-teal-200 bg-white object-contain p-0.5 shrink-0"
+                      />
+                      <div>
+                        <h4 className="font-bold text-sm text-slate-900">
+                          {tInfo?.appName || 'Teacher & Staff App'}
+                        </h4>
+                        <p className="text-xs text-slate-500">
+                          Take attendance, submit exam marks &amp; view salary
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded border whitespace-nowrap ${
+                        isPublished
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-slate-100 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {isPublished ? 'Play Store Live' : tInfo?.publishStatus || 'PWA Ready'}
+                    </span>
+                  </div>
 
-              <div className="bg-white border border-teal-100 rounded-lg p-3.5 space-y-2 text-xs">
-                <div className="font-semibold text-slate-700">WhatsApp Instant Share Message:</div>
-                <div className="bg-slate-50 p-2.5 rounded font-mono text-[11px] text-slate-600 leading-relaxed border border-slate-200 select-all">
-                  &ldquo;Dear Teacher/Staff, install the official {data.Settings?.schoolName || 'School'} Staff ERP App on your phone for attendance marking &amp; exam marks sync: {window.location.origin}/?role=teacher&rdquo;
+                  <div className="flex items-center gap-3 bg-white border border-teal-100 rounded-lg p-3">
+                    <div className="w-20 h-20 rounded border border-slate-200 bg-white flex items-center justify-center shrink-0 overflow-hidden">
+                      {appQrCodes.teacher ? (
+                        <img src={appQrCodes.teacher} alt="Teacher App QR" className="w-20 h-20 object-contain" />
+                      ) : (
+                        <QrCode className="w-7 h-7 text-slate-400" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1.5 text-xs">
+                      <div className="font-semibold text-slate-800">
+                        {isPublished ? 'Google Play Store Download Link:' : 'Teacher App Direct Download Link:'}
+                      </div>
+                      <div className="font-mono text-[11px] text-teal-700 break-all line-clamp-2">
+                        {teacherDirectUrl}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(teacherDirectUrl);
+                            setCopiedShareKey('teacher-url');
+                            setTimeout(() => setCopiedShareKey(null), 2000);
+                          }}
+                          className="text-[11px] font-semibold text-teal-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>{copiedShareKey === 'teacher-url' ? 'Link Copied' : 'Copy Download Link'}</span>
+                        </button>
+                        {appQrCodes.teacher && (
+                          <a
+                            href={appQrCodes.teacher}
+                            download={`${schoolShareSlug || 'school'}-teacher-app-qr.png`}
+                            className="text-[11px] font-semibold text-slate-600 hover:underline inline-flex items-center gap-1"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Save QR</span>
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-teal-100 rounded-lg p-3 space-y-1.5 text-xs">
+                    <div className="font-semibold text-slate-700">WhatsApp Share Message:</div>
+                    <div className="bg-slate-50 p-2.5 rounded font-mono text-[11px] text-slate-600 leading-relaxed border border-slate-200 select-all">
+                      {shareText}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <a
+                      href={`https://api.whatsapp.com/send?text=${encodeURIComponent(shareText)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      <span>Share on WhatsApp</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(shareText);
+                        setCopiedShareKey('teacher');
+                        setTimeout(() => setCopiedShareKey(null), 2000);
+                      }}
+                      className="py-2 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold text-xs transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      {copiedShareKey === 'teacher' ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedShareKey === 'teacher' ? 'Copied' : 'Copy Text'}</span>
+                    </button>
+
+                    <a
+                      href={teacherDirectUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full py-2 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                      <span>
+                        {isPublished
+                          ? 'Open Teacher App on Google Play Store'
+                          : 'Open Teacher App Download / Install Page'}
+                      </span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+
+                    {data.Settings?.whatsappApi?.enabled && (
+                      <button
+                        type="button"
+                        disabled={waBroadcastBusy !== null}
+                        onClick={() => handleBroadcastAppLinkApi('all_teachers', shareText)}
+                        className="w-full py-2 px-3 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>
+                          {waBroadcastBusy === 'all_teachers'
+                            ? 'Sending to All Teachers...'
+                            : 'Auto-Send Link to All Teachers (WhatsApp API)'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const text = `Dear Teacher, install the official ${data.Settings?.schoolName || 'School'} Staff ERP App: ${window.location.origin}/?role=teacher`;
-                    window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank');
-                  }}
-                  className="flex-1 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors"
-                >
-                  <span>Share via WhatsApp</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const text = `Dear Teacher, install the official ${data.Settings?.schoolName || 'School'} Staff ERP App: ${window.location.origin}/?role=teacher`;
-                    navigator.clipboard?.writeText(text);
-                    alert('Teacher App link copied to clipboard!');
-                  }}
-                  className="py-2 px-3 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold text-xs transition-colors flex items-center gap-1.5"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Copy Link</span>
-                </button>
-              </div>
-            </div>
+              );
+            })()}
           </div>
 
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs text-slate-600 space-y-2">
-            <div className="font-bold text-slate-800">How Parents &amp; Teachers Install on Android:</div>
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs text-slate-600 space-y-1.5">
+            <div className="font-bold text-slate-800">How Parents &amp; Teachers Download &amp; Install:</div>
             <p>
-              When they open the shared link on their Android phone in Google Chrome, they can tap the <strong>&quot;Install Android App&quot;</strong> button in the top header or browser menu to install it directly to their home screen as a standalone app.
+              Share the download link or QR code above. When parents or teachers open it on Android Chrome, they tap <strong>&quot;Install Android App&quot;</strong> to install the app with your custom school logo directly on their phone — or download straight from Google Play Store once Super Admin marks the app as Published.
             </p>
           </div>
         </div>
@@ -1515,6 +1677,11 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
       {/* PUSH NOTIFICATION BROADCAST PANEL */}
       {tab === 'push' && isAdmin && (
         <PushNotificationBroadcast user={user} data={data} token={token} onStateUpdate={onStateUpdate} />
+      )}
+
+      {/* WHATSAPP BUSINESS API PANEL */}
+      {tab === 'whatsapp' && isAdmin && (
+        <WhatsAppApiView data={data} token={token} onStateUpdate={onStateUpdate} />
       )}
     </div>
   );

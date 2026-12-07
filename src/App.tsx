@@ -76,6 +76,7 @@ import { UserControlView } from './components/UserControlView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { TeacherMarksSheetPage } from './components/TeacherMarksSheetPage';
+import { PublicFeePaymentView } from './components/PublicFeePaymentView';
 import { SuperAdminView } from './components/SuperAdminView';
 
 interface NavItem {
@@ -273,17 +274,48 @@ export default function App() {
     const sid = params.get('schoolId');
     return sid && sid.trim() ? sid.trim() : null;
   });
+  const [payLinkToken, setPayLinkToken] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tok = params.get('pay');
+    return tok && tok.trim() ? tok.trim() : null;
+  });
+  const [paymentReturnOrderId] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const ord = params.get('paymentReturn') || params.get('order_id');
+    return ord && ord.trim() ? ord.trim() : null;
+  });
+  const [paySchoolParam] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const sch = params.get('school') || params.get('schoolId');
+    return sch && sch.trim() ? sch.trim() : null;
+  });
 
   const [portalStatus, setPortalStatus] = useState<PortalStatus | null>(null);
+  const [loginDefaultRole, setLoginDefaultRole] = useState<'admin' | 'teacher' | 'parent' | 'student'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const r = (params.get('role') || '').trim().toLowerCase();
+    if (r === 'teacher' || r === 'parent' || r === 'student' || r === 'admin') {
+      return r;
+    }
+    return 'admin';
+  });
   const [publicView, setPublicView] = useState<'website' | 'login'>(() => {
     const params = new URLSearchParams(window.location.search);
-    return params.get('portal') === 'login' ||
-      params.get('portal') === 'superadmin' ||
-      params.get('superadmin') === '1'
-      ? 'login'
-      : 'website';
+    const portal = (params.get('portal') || '').trim().toLowerCase();
+    const role = (params.get('role') || '').trim().toLowerCase();
+    if (portal === 'website') return 'website';
+    if (
+      portal === 'login' ||
+      portal === 'superadmin' ||
+      params.get('superadmin') === '1' ||
+      role === 'parent' ||
+      role === 'teacher' ||
+      role === 'student'
+    ) {
+      return 'login';
+    }
+    return 'website';
   });
-  const [loginDefaultRole, setLoginDefaultRole] = useState<'admin' | 'teacher' | 'parent' | 'student'>('admin');
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUserPublic | null>(null);
   const [superAdminReturnSession, setSuperAdminReturnSession] = useState<{
@@ -381,6 +413,35 @@ export default function App() {
   useEffect(() => {
     loadPortalStatus();
   }, [loadPortalStatus]);
+
+  useEffect(() => {
+    const slug =
+      portalStatus?.selectedSubdomain ||
+      portalStatus?.selectedSchoolCode ||
+      portalStatus?.selectedSchoolId;
+    if (!slug) return;
+    const params = new URLSearchParams(window.location.search);
+    const urlRole = (params.get('role') || '').trim().toLowerCase();
+    const manifestRole =
+      urlRole === 'parent' || urlRole === 'teacher'
+        ? urlRole
+        : user?.role === 'parent' || user?.role === 'teacher'
+        ? user.role
+        : 'all';
+
+    let manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    if (!manifestLink) {
+      manifestLink = document.createElement('link');
+      manifestLink.rel = 'manifest';
+      document.head.appendChild(manifestLink);
+    }
+    manifestLink.href = `/api/apps/${encodeURIComponent(slug)}/${manifestRole}/manifest.webmanifest`;
+
+    const appleIcon = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
+    if (appleIcon) {
+      appleIcon.href = `/api/apps/${encodeURIComponent(slug)}/icon-512.png`;
+    }
+  }, [portalStatus?.selectedSubdomain, portalStatus?.selectedSchoolCode, portalStatus?.selectedSchoolId, user?.role]);
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
@@ -657,6 +718,24 @@ export default function App() {
     const found = NAV_ITEMS.find((i) => i.id === section);
     return found?.label || 'Dashboard';
   }, [section, studentSubTab, feeSubTab]);
+
+  if (payLinkToken) {
+    return (
+      <PublicFeePaymentView
+        linkToken={payLinkToken}
+        schoolParam={paySchoolParam || undefined}
+        paymentReturnOrderId={paymentReturnOrderId || undefined}
+        onExitToPortal={() => {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('pay');
+          url.searchParams.delete('paymentReturn');
+          url.searchParams.delete('order_id');
+          window.history.replaceState({}, '', url.pathname + url.search);
+          setPayLinkToken(null);
+        }}
+      />
+    );
+  }
 
   if (marksSheetToken) {
     return (
@@ -1418,7 +1497,13 @@ export default function App() {
         {/* Active Module Viewport */}
         <main className="relative z-10 flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
           {section === 'dashboard' && (
-            <DashboardView user={user} data={erpData} onNavigate={handleNavigate} />
+            <DashboardView
+              user={user}
+              data={erpData}
+              token={token}
+              onStateUpdate={setErpData}
+              onNavigate={handleNavigate}
+            />
           )}
           {section === 'students' && (
             <StudentsView
