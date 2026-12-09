@@ -262,7 +262,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'notices', label: 'Notice Board', icon: Megaphone, roles: ['admin', 'teacher', 'parent', 'student'], permission: 'notices' },
   { id: 'accounts', label: 'School Accounts', icon: Building2, roles: ['admin'], permission: 'accounts' },
   { id: 'user-control', label: 'User Control', icon: UserCog, roles: ['admin'], permission: 'user_control' },
-  { id: 'settings', label: 'Backup & GAS Kit', icon: Settings, roles: ['admin', 'teacher', 'parent', 'student'], permission: 'settings' },
+  { id: 'settings', label: 'Settings & Backup', icon: Settings, roles: ['admin', 'teacher', 'parent', 'student'], permission: 'settings' },
 ];
 
 export default function App() {

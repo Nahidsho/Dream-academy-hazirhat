@@ -663,24 +663,15 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setTab('gas')}
-              className={`px-3.5 py-2 text-xs font-medium rounded-md whitespace-nowrap ${
-                tab === 'gas' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-              }`}
-            >
-              Google Apps Script Source (12 Files)
-            </button>
-            <button
-              type="button"
               onClick={() => setTab('laravel')}
-              className={`px-3.5 py-2 text-xs font-medium rounded-md whitespace-nowrap flex items-center gap-1.5 ${
+              className={`px-3.5 py-2 text-xs font-semibold rounded-md whitespace-nowrap flex items-center gap-1.5 ${
                 tab === 'laravel'
                   ? 'bg-rose-700 text-white shadow-sm font-semibold'
                   : 'text-rose-800 bg-rose-50/80 hover:bg-rose-100'
               }`}
             >
               <Code2 className="w-3.5 h-3.5" />
-              <span>PHP Laravel Export ({laravelFiles.length} Files)</span>
+              <span>PHP Laravel &amp; MySQL (XAMPP / cPanel)</span>
             </button>
             <button
               type="button"
@@ -810,12 +801,12 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
               <div>
                 <h3 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
                   <Database className="w-4 h-4 text-blue-700" />
-                  <span>25-Sheet Database Backup, Local Export & Synchronisation</span>
+                  <span>25-Table Database Backup, Local Export & Synchronisation</span>
                 </h3>
                 <p className="text-xs text-slate-600 mt-1">
-                  Note: Cloud-hosted Google Apps Script Web Apps require active internet access to communicate with Google Sheets and Drive.
-                  For offline continuity at the school office, download local CSV/Excel or JSON snapshots regularly and restore whenever needed.
-                  Duplicate fee receipts are blocked via transaction idempotency keys.
+                  Optimized for PHP &amp; MySQL (XAMPP on Windows PC, Apache, or cPanel web hosting).
+                  For full offline continuity at the school office, download local JSON or CSV/Excel snapshots regularly and restore anytime.
+                  Duplicate fee receipts are prevented via transaction idempotency keys.
                 </p>
               </div>
               <div className="text-right text-[11px] font-mono text-slate-500 shrink-0">
@@ -854,7 +845,7 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
 
           <div className="bg-white border border-slate-200 rounded-lg p-5">
             <h4 className="font-display text-sm font-bold text-slate-900 mb-3">
-              Initialized 25 Database Tables / Google Sheets Schema
+              Initialized 25 Database Tables / MySQL Schema
             </h4>
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
               {SHEET_NAMES_25.map((sheet, idx) => {
