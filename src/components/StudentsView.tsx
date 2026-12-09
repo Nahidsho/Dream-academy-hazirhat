@@ -228,7 +228,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     motherName: '',
     mobile: '',
     address: '',
-    className: 'Class I',
+    className: classNames[0] || '',
     section: 'A',
     admissionDate: new Date().toISOString().slice(0, 10),
     previousSchool: '',
@@ -241,6 +241,14 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     documents: ['Birth Certificate', 'Passport Photo'] as string[],
     photoUrl: '',
   });
+
+  useEffect(() => {
+    setForm((prev) => {
+      if (classNames.length === 0) return prev.className ? { ...prev, className: '' } : prev;
+      if (classNames.includes(prev.className)) return prev;
+      return { ...prev, className: classNames[0] };
+    });
+  }, [classNames]);
   const [saving, setSaving] = useState(false);
   const [activeEnquiryId, setActiveEnquiryId] = useState<string | null>(null);
   const [enquiryActionId, setEnquiryActionId] = useState<string | null>(null);
@@ -1973,13 +1981,18 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Class *</label>
               <select
+                required
                 value={form.className}
                 onChange={(e) => setForm({ ...form, className: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
-                {classNames.map((c) => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
+                {classNames.length === 0 ? (
+                  <option value="">-- Add a Class first in Software Setting → Class --</option>
+                ) : (
+                  classNames.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))
+                )}
               </select>
             </div>
             <div>

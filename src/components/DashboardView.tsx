@@ -2,26 +2,51 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowDownLeft,
+  Banknote,
+  BarChart3,
+  BookOpen,
   Briefcase,
   Cake,
   Check,
   CheckCircle2,
+  ChevronsRight,
+  ClipboardCheck,
   Clock,
+  Code,
+  Database,
   ExternalLink,
   FileSpreadsheet,
   FileText,
   Filter,
+  Folder,
+  Gauge,
+  Globe,
   GraduationCap,
+  Image as ImageIcon,
   IndianRupee,
+  Laptop,
+  Layers,
+  LayoutGrid,
   Link2,
+  Megaphone,
   MessageCircle,
+  Monitor,
+  Percent,
   PhoneCall,
+  Presentation,
   Receipt,
   Search,
   Send,
+  Settings,
+  Trash2,
+  TrendingDown,
+  TrendingUp,
   UserCheck,
+  UserMinus,
   UserPlus,
   Users,
+  Zap,
 } from 'lucide-react';
 import type { AuthUserPublic, ErpDatabase, StudentFeeSummary, StudentRecord, WhatsAppMessageLogRecord } from '../types/erp';
 import { apiRequest, formatINR } from '../utils/format';
@@ -92,6 +117,210 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const [selectedDonutClass, setSelectedDonutClass] = useState<string | null>(null);
   const [birthdayNotice, setBirthdayNotice] = useState(false);
+
+  // Demo Data management state
+  const [demoBusy, setDemoBusy] = useState(false);
+  const [demoConfirmDelete, setDemoConfirmDelete] = useState(false);
+  const [demoFeedback, setDemoFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Quick Actions 24-apps panel state matching screenshot
+  const [quickActionSearch, setQuickActionSearch] = useState('');
+
+  const quickActionsList = useMemo(() => [
+    {
+      id: 'collect-fees',
+      label: 'Collect Fees',
+      Icon: Banknote,
+      bgColor: '#1c2430',
+      section: 'fees' as NavSection,
+      subTab: 'collect',
+    },
+    {
+      id: 'image-gallery',
+      label: 'Image Gallery',
+      Icon: ImageIcon,
+      bgColor: '#2f7a86',
+      section: 'settings' as NavSection,
+      subTab: 'school',
+    },
+    {
+      id: 'student-admission',
+      label: 'Student Admission',
+      Icon: UserPlus,
+      bgColor: '#c66772',
+      section: 'students' as NavSection,
+      subTab: 'admit',
+    },
+    {
+      id: 'assign-modules',
+      label: 'Assign Modules',
+      Icon: Link2,
+      bgColor: '#f39755',
+      section: 'user-control' as NavSection,
+      subTab: 'permissions',
+    },
+    {
+      id: 'school-settings',
+      label: 'School Settings',
+      Icon: Settings,
+      bgColor: '#482352',
+      section: 'settings' as NavSection,
+      subTab: 'school',
+    },
+    {
+      id: 'accounts-dashboard',
+      label: 'Accounts Dashboard',
+      Icon: Gauge,
+      bgColor: '#681320',
+      section: 'accounts' as NavSection,
+    },
+    {
+      id: 'generate-due-slip',
+      label: 'Generate Due Slip',
+      Icon: FileText,
+      bgColor: '#22616c',
+      section: 'demand-slips' as NavSection,
+    },
+    {
+      id: 'front-office-dashboard',
+      label: 'Front Office Dashboard',
+      Icon: Monitor,
+      bgColor: '#1c2630',
+      section: 'dashboard' as NavSection,
+    },
+    {
+      id: 'assign-fees',
+      label: 'Assign Fees',
+      Icon: Users,
+      bgColor: '#2f7a86',
+      section: 'master-setup' as NavSection,
+      subTab: 'fee-heads',
+    },
+    {
+      id: 'income',
+      label: 'Income',
+      Icon: ArrowDownLeft,
+      bgColor: '#c66772',
+      section: 'accounts' as NavSection,
+    },
+    {
+      id: 'tc-exit',
+      label: 'TC & Exit',
+      Icon: UserMinus,
+      bgColor: '#f39755',
+      section: 'certificates' as NavSection,
+    },
+    {
+      id: 'classwork-logbook',
+      label: 'Classwork & Logbook',
+      Icon: BookOpen,
+      bgColor: '#3c174f',
+      section: 'examinations' as NavSection,
+      subTab: 'schedule',
+    },
+    {
+      id: 'fees-dashboard',
+      label: 'Fees Dashboard',
+      Icon: BarChart3,
+      bgColor: '#681320',
+      section: 'fees' as NavSection,
+      subTab: 'overview',
+    },
+    {
+      id: 'manage-resources',
+      label: 'Manage Resources',
+      Icon: Folder,
+      bgColor: '#22616c',
+      section: 'settings' as NavSection,
+      subTab: 'backup',
+    },
+    {
+      id: 'fees-discount',
+      label: '% Fees Discount',
+      Icon: Percent,
+      bgColor: '#1c2630',
+      section: 'fees' as NavSection,
+      subTab: 'discounts',
+    },
+    {
+      id: 'website-html',
+      label: 'Website (Full HTML)',
+      Icon: Code,
+      bgColor: '#2f7a86',
+      isExternal: true,
+      href: '/?portal=website',
+    },
+    {
+      id: 'courses',
+      label: 'Courses',
+      Icon: Laptop,
+      bgColor: '#c66772',
+      section: 'master-setup' as NavSection,
+      subTab: 'subjects',
+    },
+    {
+      id: 'academic-dashboard',
+      label: 'Academic Dashboard',
+      Icon: LayoutGrid,
+      bgColor: '#f39755',
+      section: 'examinations' as NavSection,
+    },
+    {
+      id: 'search-due-fees',
+      label: 'Search Due Fees',
+      Icon: Search,
+      bgColor: '#3c174f',
+      section: 'class-pending-fee' as NavSection,
+    },
+    {
+      id: 'all-transactions',
+      label: 'All Transactions',
+      Icon: null,
+      bgColor: '#561017',
+      section: 'report-receipts' as NavSection,
+    },
+    {
+      id: 'online-transactions',
+      label: 'Online Transactions',
+      Icon: Globe,
+      bgColor: '#22616c',
+      section: 'settings' as NavSection,
+      subTab: 'gateways',
+    },
+    {
+      id: 'fee-challans',
+      label: 'Fee Challans',
+      Icon: FileText,
+      bgColor: '#1c2630',
+      section: 'demand-slips' as NavSection,
+    },
+    {
+      id: 'fees-carry-forward',
+      label: 'Fees Carry Forward',
+      Icon: ChevronsRight,
+      bgColor: '#2f7a86',
+      section: 'students' as NavSection,
+      subTab: 'class-roll',
+    },
+    {
+      id: 'fee-groups',
+      label: 'Fee Groups',
+      Icon: Layers,
+      bgColor: '#c66772',
+      section: 'master-setup' as NavSection,
+      subTab: 'fee-heads',
+    },
+  ], []);
+
+  const filteredQuickActions = useMemo(() => {
+    const q = quickActionSearch.trim().toLowerCase();
+    if (!q) return quickActionsList;
+    return quickActionsList.filter((a) => {
+      if (a.label.toLowerCase().includes(q) || a.id.toLowerCase().includes(q)) return true;
+      if (a.id === 'school-settings' && (q.includes('session') || q.includes('academic') || q.includes('version'))) return true;
+      return false;
+    });
+  }, [quickActionSearch, quickActionsList]);
 
   // Defaulters List state
   const [defaulterClassFilter, setDefaulterClassFilter] = useState<string>('All');
@@ -205,6 +434,117 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       pct,
     };
   }, [summary, data.Students]);
+
+  // User display name & greeting for top hero banner
+  const displayName = useMemo(() => {
+    return user.displayName || user.username || 'school';
+  }, [user.displayName, user.username]);
+
+  const greetingText = useMemo(() => {
+    const hr = new Date().getHours();
+    if (hr < 12) return 'Good Morning';
+    if (hr < 17) return 'Good Afternoon';
+    return 'Good Evening';
+  }, []);
+
+  const formattedDateBanner = useMemo(() => {
+    const now = new Date();
+    const weekday = now.toLocaleDateString('en-US', { weekday: 'long' });
+    const day = String(now.getDate()).padStart(2, '0');
+    const month = now.toLocaleDateString('en-US', { month: 'long' });
+    const year = now.getFullYear();
+    return `${weekday}, ${day} ${month} ${year}`;
+  }, []);
+
+  const bannerNotices = useMemo(() => {
+    const list = data.Notices || [];
+    if (list.length > 0) {
+      return list.slice(0, 6).map((n) => {
+        let dStr = 'Nov 28';
+        if (n.date) {
+          try {
+            const d = new Date(n.date);
+            if (!isNaN(d.getTime())) {
+              dStr = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+            } else {
+              dStr = n.date;
+            }
+          } catch {
+            dStr = n.date;
+          }
+        }
+        return { id: n.id, title: n.title, dateStr: dStr };
+      });
+    }
+    return [
+      { id: 'sample-1', title: 'Test Series Result', dateStr: 'Nov 28' },
+      { id: 'sample-2', title: 'hi', dateStr: 'Nov 28' },
+      { id: 'sample-3', title: 'Half Yearly Examination Schedule Published', dateStr: 'Dec 05' },
+      { id: 'sample-4', title: 'Fee Counter Timings Extended', dateStr: 'Dec 08' },
+    ];
+  }, [data.Notices]);
+
+  const totalStudentsCount = useMemo(() => {
+    const active = (data.Students || []).filter((s) => s.status !== 'Discontinued').length;
+    if (active > 0) return active;
+    return (data.Students || []).length || summary?.totalStudents || 0;
+  }, [data.Students, summary?.totalStudents]);
+
+  const collectedThisMonth = useMemo(() => {
+    const ym = todayStr.slice(0, 7);
+    const monthCols = (data.FeeCollection || []).filter(
+      (c) => (c.paymentDate && c.paymentDate.startsWith(ym)) || c.month === currentMonthName
+    );
+    const sum = monthCols.reduce((acc, c) => acc + (c.amountPaid || 0), 0);
+    if (sum > 0) return sum;
+    return summary?.currentMonthCollection || 0;
+  }, [data.FeeCollection, todayStr, currentMonthName, summary?.currentMonthCollection]);
+
+  const feeTrend = useMemo(() => {
+    const collections = data.FeeCollection || [];
+    const thisMonthSum = collectedThisMonth;
+
+    const now = new Date();
+    const lastMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const lastMonthYm = lastMonthDate.toISOString().slice(0, 7);
+    const lastMonthCols = collections.filter(
+      (c) => c.paymentDate && c.paymentDate.startsWith(lastMonthYm)
+    );
+    const lastMonthSum = lastMonthCols.reduce((acc, c) => acc + (c.amountPaid || 0), 0);
+
+    if (lastMonthSum > 0 && thisMonthSum > 0) {
+      const diff = Math.round(((thisMonthSum - lastMonthSum) / lastMonthSum) * 100);
+      if (diff >= 0) {
+        return { isCompared: true, isUp: true, text: `↑ ${diff}%` };
+      }
+      return { isCompared: true, isUp: false, text: `↓ ${Math.abs(diff)}%` };
+    }
+    return { isCompared: false, isUp: true, text: 'This Month' };
+  }, [data.FeeCollection, collectedThisMonth]);
+
+  const attendancePctDisplay = useMemo(() => {
+    if (studentAttendanceStats.pct > 0) return studentAttendanceStats.pct;
+    if (summary?.todayAttendancePct !== undefined && summary.todayAttendancePct > 0) {
+      return summary.todayAttendancePct;
+    }
+    return studentAttendanceStats.total > 0 ? 0 : 100;
+  }, [studentAttendanceStats, summary?.todayAttendancePct]);
+
+  const activeStaffCount = useMemo(() => {
+    return staffStats.totalStaff || (data.Teachers || []).length || summary?.totalTeachers || 0;
+  }, [staffStats.totalStaff, data.Teachers, summary?.totalTeachers]);
+
+  const totalPendingDuesAllYears = useMemo(() => {
+    if (data.feeSummaries && data.feeSummaries.length > 0) {
+      return data.feeSummaries.reduce((acc, s) => acc + (s.pendingAmount || 0), 0);
+    }
+    const demandsSum = (data.FeeDemand || [])
+      .filter((d) => d.status !== 'Paid')
+      .reduce((acc, d) => acc + (d.totalDemand || 0), 0);
+    const prevDueSum = (data.Students || []).reduce((acc, s) => acc + (s.previousDue || 0), 0);
+    const total = demandsSum + prevDueSum;
+    return total > 0 ? total : (summary?.totalFeePending || 0);
+  }, [data.feeSummaries, data.FeeDemand, data.Students, summary?.totalFeePending]);
 
   // Classes for Defaulter filter dropdown
   const classNamesList = useMemo(() => {
@@ -580,6 +920,65 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
+  const handleLoadDemoData = async () => {
+    if (!token) return;
+    setDemoBusy(true);
+    setDemoFeedback(null);
+    setDemoConfirmDelete(false);
+    try {
+      const res = await apiRequest<{
+        seededStudentsCount?: number;
+        seededClasses?: string[];
+        state: Partial<ErpDatabase>;
+      }>(
+        '/api/system/seed-demo-data',
+        {
+          method: 'POST',
+          body: JSON.stringify({ mode: 'all_classes', studentsPerClass: 3 }),
+        },
+        token
+      );
+      if (res.state) onStateUpdate?.(res.state);
+      setDemoFeedback({
+        type: 'ok',
+        text: `Loaded demo data (${res.seededStudentsCount || 0} students across ${res.seededClasses?.length || 11} classes, fee demands, fixed/% discounts, receipts, exams & notices).`,
+      });
+    } catch (error: unknown) {
+      setDemoFeedback({
+        type: 'err',
+        text: error instanceof Error ? error.message : 'Failed to load demo data.',
+      });
+    } finally {
+      setDemoBusy(false);
+    }
+  };
+
+  const handleDeleteDemoData = async () => {
+    if (!token) return;
+    setDemoBusy(true);
+    setDemoFeedback(null);
+    try {
+      const res = await apiRequest<{ state: Partial<ErpDatabase> }>(
+        '/api/system/clear-demo-data',
+        { method: 'POST' },
+        token
+      );
+      if (res.state) onStateUpdate?.(res.state);
+      setDemoConfirmDelete(false);
+      setDemoFeedback({
+        type: 'ok',
+        text: 'All demo students, classes, fees, discounts, exams & transactions have been deleted. School settings and admin login remain intact.',
+      });
+    } catch (error: unknown) {
+      setDemoFeedback({
+        type: 'err',
+        text: error instanceof Error ? error.message : 'Failed to delete demo data.',
+      });
+    } finally {
+      setDemoBusy(false);
+    }
+  };
+
   const activeStudentsList = useMemo(
     () => (data.Students || []).filter((s) => s.status === 'Active'),
     [data.Students]
@@ -736,6 +1135,358 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
+      {/* Top Greeting Headline & Live Updates Pill Ticker (Screenshot Header) */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pt-1">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-slate-900 flex items-center gap-2">
+            <span>{greetingText}, {displayName}</span>
+            <span className="text-2xl inline-block select-none" role="img" aria-label="wave">👏</span>
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 font-medium mt-1">
+            Here&apos;s what&apos;s happening at <strong className="text-slate-800 font-semibold">{schoolName || 'YUG INTERNATIONAL SCHOOL'}</strong> today — {formattedDateBanner}
+          </p>
+        </div>
+
+        {/* Live Updates Pill Ticker */}
+        <div className="inline-flex items-center bg-white border border-slate-200/90 rounded-full py-1.5 px-3.5 shadow-2xs text-xs overflow-hidden max-w-full lg:max-w-xl self-start lg:self-auto">
+          <button
+            type="button"
+            onClick={() => onNavigate('notices')}
+            className="flex items-center gap-1.5 text-blue-600 hover:text-blue-700 font-bold text-xs uppercase tracking-wider pr-3 border-r border-slate-200 shrink-0 cursor-pointer"
+            title="View all school notices"
+          >
+            <Megaphone className="w-3.5 h-3.5 text-blue-600" />
+            <span>UPDATES</span>
+          </button>
+          <div className="pl-3 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden flex items-center gap-3.5 text-xs whitespace-nowrap">
+            {bannerNotices.map((notice) => (
+              <button
+                key={notice.id}
+                type="button"
+                onClick={() => onNavigate('notices')}
+                className="inline-flex items-center gap-1.5 text-slate-700 hover:text-blue-600 transition-colors cursor-pointer group"
+              >
+                <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-red-600 text-white text-[9px] font-black shrink-0 shadow-2xs">
+                  !
+                </span>
+                <span className="font-semibold text-slate-800 group-hover:text-blue-600 text-xs">
+                  {notice.title}
+                </span>
+                <span className="text-slate-400 font-normal text-[11px]">
+                  ({notice.dateStr})
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* 5 Modern Stat Cards with Wave Sparklines */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+        {/* Card 1: Total Students */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('students')}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onNavigate('students'); }}
+          className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-2xs hover:shadow-md hover:border-sky-300 transition-all relative overflow-hidden flex flex-col justify-between min-h-[125px] cursor-pointer group"
+        >
+          <div className="flex items-center justify-between">
+            <div className="w-10 h-10 rounded-xl bg-sky-500 text-white flex items-center justify-center shadow-xs group-hover:scale-105 transition-transform">
+              <GraduationCap className="w-5 h-5 text-white" />
+            </div>
+          </div>
+          <div className="mt-3 relative z-10">
+            <div className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight font-mono">
+              {totalStudentsCount}
+            </div>
+            <div className="text-xs font-semibold text-slate-500 mt-0.5">Total Students</div>
+          </div>
+          {/* Sky Wave Sparkline */}
+          <div className="absolute right-0 bottom-0 w-36 h-14 pointer-events-none overflow-hidden">
+            <svg viewBox="0 0 120 40" preserveAspectRatio="none" className="w-full h-full">
+              <defs>
+                <linearGradient id="dash-wave-sky" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#0284c7" stopOpacity="0.30" />
+                  <stop offset="100%" stopColor="#0284c7" stopOpacity="0.0" />
+                </linearGradient>
+              </defs>
+              <path d="M 0 32 Q 35 14, 70 26 T 120 12 L 120 40 L 0 40 Z" fill="url(#dash-wave-sky)" />
+              <path d="M 0 32 Q 35 14, 70 26 T 120 12" fill="none" stroke="#0284c7" strokeWidth="2.5" strokeLinecap="round" />
+            </svg>
+          </div>
+        </div>
+
+        {/* Card 2: Collected This Month */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('fees', 'overview')}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onNavigate('fees', 'overview'); }}
+          className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-2xs hover:shadow-md hover:border-emerald-300 transition-all relative overflow-hidden flex flex-col justify-between min-h-[125px] cursor-pointer group"
+        >
+          <div className="flex items-center justify-between">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500 text-white flex items-center justify-center shadow-xs group-hover:scale-105 transition-transform">
+              <Banknote className="w-5 h-5 text-white" />
+            </div>
+            {feeTrend.isCompared ? (
+              <div
+                className={`inline-flex items-center gap-0.5 border text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                  feeTrend.isUp
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80'
+                    : 'bg-rose-50 text-rose-600 border-rose-200/80'
+                }`}
+              >
+                {feeTrend.isUp ? (
+                  <TrendingUp className="w-3 h-3 text-emerald-600" />
+                ) : (
+                  <TrendingDown className="w-3 h-3 text-rose-600" />
+                )}
+                <span>{feeTrend.text}</span>
+              </div>
+            ) : (
+              <span className="bg-slate-100 text-slate-600 border border-slate-200/80 text-[10px] font-semibold px-2 py-0.5 rounded-md">
+                This Month
+              </span>
+            )}
+          </div>
+          <div className="mt-3 relative z-10">
+            <div className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight font-mono">
+              {formatINR(collectedThisMonth)}
+            </div>
+            <div className="text-xs font-semibold text-slate-500 mt-0.5">Collected This Month</div>
+          </div>
+          {/* Emerald Wave Sparkline */}
+          <div className="absolute right-0 bottom-0 w-36 h-14 pointer-events-none overflow-hidden">
+            <svg viewBox="0 0 120 40" preserveAspectRatio="none" className="w-full h-full">
+              <defs>
+                <linearGradient id="dash-wave-emerald" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#10b981" stopOpacity="0.30" />
+                  <stop offset="100%" stopColor="#10b981" stopOpacity="0.0" />
+                </linearGradient>
+              </defs>
+              <path d="M 0 28 Q 40 38, 75 16 T 120 18 L 120 40 L 0 40 Z" fill="url(#dash-wave-emerald)" />
+              <path d="M 0 28 Q 40 38, 75 16 T 120 18" fill="none" stroke="#10b981" strokeWidth="2.5" strokeLinecap="round" />
+            </svg>
+          </div>
+        </div>
+
+        {/* Card 3: Attendance Today */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('attendance')}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onNavigate('attendance'); }}
+          className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-2xs hover:shadow-md hover:border-indigo-300 transition-all relative overflow-hidden flex flex-col justify-between min-h-[125px] cursor-pointer group"
+        >
+          <div className="flex items-center justify-between">
+            <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs group-hover:scale-105 transition-transform">
+              <ClipboardCheck className="w-5 h-5 text-white" />
+            </div>
+          </div>
+          <div className="mt-3 relative z-10">
+            <div className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight font-mono">
+              {attendancePctDisplay}%
+            </div>
+            <div className="text-xs font-semibold text-slate-500 mt-0.5">Attendance Today</div>
+          </div>
+          {/* Indigo Wave Sparkline */}
+          <div className="absolute right-0 bottom-0 w-36 h-14 pointer-events-none overflow-hidden">
+            <svg viewBox="0 0 120 40" preserveAspectRatio="none" className="w-full h-full">
+              <defs>
+                <linearGradient id="dash-wave-indigo" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#6366f1" stopOpacity="0.30" />
+                  <stop offset="100%" stopColor="#6366f1" stopOpacity="0.0" />
+                </linearGradient>
+              </defs>
+              <path d="M 0 34 Q 35 16, 75 28 T 120 14 L 120 40 L 0 40 Z" fill="url(#dash-wave-indigo)" />
+              <path d="M 0 34 Q 35 16, 75 28 T 120 14" fill="none" stroke="#6366f1" strokeWidth="2.5" strokeLinecap="round" />
+            </svg>
+          </div>
+        </div>
+
+        {/* Card 4: Active Staff */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('staff')}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onNavigate('staff'); }}
+          className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-2xs hover:shadow-md hover:border-purple-300 transition-all relative overflow-hidden flex flex-col justify-between min-h-[125px] cursor-pointer group"
+        >
+          <div className="flex items-center justify-between">
+            <div className="w-10 h-10 rounded-xl bg-purple-600 text-white flex items-center justify-center shadow-xs group-hover:scale-105 transition-transform">
+              <Presentation className="w-5 h-5 text-white" />
+            </div>
+          </div>
+          <div className="mt-3 relative z-10">
+            <div className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight font-mono">
+              {activeStaffCount}
+            </div>
+            <div className="text-xs font-semibold text-slate-500 mt-0.5">Active Staff</div>
+          </div>
+          {/* Purple Wave Sparkline */}
+          <div className="absolute right-0 bottom-0 w-36 h-14 pointer-events-none overflow-hidden">
+            <svg viewBox="0 0 120 40" preserveAspectRatio="none" className="w-full h-full">
+              <defs>
+                <linearGradient id="dash-wave-purple" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#a855f7" stopOpacity="0.30" />
+                  <stop offset="100%" stopColor="#a855f7" stopOpacity="0.0" />
+                </linearGradient>
+              </defs>
+              <path d="M 0 26 Q 40 32, 80 18 T 120 20 L 120 40 L 0 40 Z" fill="url(#dash-wave-purple)" />
+              <path d="M 0 26 Q 40 32, 80 18 T 120 20" fill="none" stroke="#a855f7" strokeWidth="2.5" strokeLinecap="round" />
+            </svg>
+          </div>
+        </div>
+
+        {/* Card 5: Pending Dues (All Years) */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('fees', 'defaulters')}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onNavigate('fees', 'defaulters'); }}
+          className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-2xs hover:shadow-md hover:border-rose-300 transition-all relative overflow-hidden flex flex-col justify-between min-h-[125px] cursor-pointer group"
+        >
+          <div className="flex items-center justify-between">
+            <div className="w-10 h-10 rounded-xl bg-rose-500 text-white flex items-center justify-center shadow-xs group-hover:scale-105 transition-transform">
+              <AlertCircle className="w-5 h-5 text-white" />
+            </div>
+          </div>
+          <div className="mt-3 relative z-10">
+            <div className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight font-mono">
+              {formatINR(totalPendingDuesAllYears)}
+            </div>
+            <div className="text-xs font-semibold text-slate-500 mt-0.5">Pending Dues (All Years)</div>
+          </div>
+          {/* Rose Wave Sparkline */}
+          <div className="absolute right-0 bottom-0 w-36 h-14 pointer-events-none overflow-hidden">
+            <svg viewBox="0 0 120 40" preserveAspectRatio="none" className="w-full h-full">
+              <defs>
+                <linearGradient id="dash-wave-rose" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#f43f5e" stopOpacity="0.30" />
+                  <stop offset="100%" stopColor="#f43f5e" stopOpacity="0.0" />
+                </linearGradient>
+              </defs>
+              <path d="M 0 16 Q 40 22, 75 34 T 120 36 L 120 40 L 0 40 Z" fill="url(#dash-wave-rose)" />
+              <path d="M 0 16 Q 40 22, 75 34 T 120 36" fill="none" stroke="#f43f5e" strokeWidth="2.5" strokeLinecap="round" />
+            </svg>
+          </div>
+        </div>
+      </div>
+
+      {/* ERP Version 1.0 & Active Session Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-gradient-to-r from-blue-900 via-indigo-900 to-slate-900 text-white rounded-lg shadow-2xs text-xs">
+        <div className="flex items-center gap-2">
+          <span className="font-bold font-mono tracking-tight bg-white/20 px-2 py-0.5 rounded text-[11px] text-white">
+            ERP Version 1.0
+          </span>
+          <span className="text-blue-300">·</span>
+          <span className="text-blue-100">
+            Active Session: <strong className="font-mono text-white">{settings?.session || '2026–2027'}</strong>
+          </span>
+        </div>
+        <div className="flex items-center gap-3 text-[11px] text-blue-200">
+          <span className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            Core v1.0.4 Online
+          </span>
+          {canSettings && (
+            <button
+              type="button"
+              onClick={() => onNavigate('settings', 'session')}
+              className="text-white hover:text-amber-300 font-semibold underline cursor-pointer"
+            >
+              Session Setting →
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Demo Data Quick Toggle Bar (for Admin with Settings Permission) */}
+      {canSettings && (settings?.demoDataActive || (data.Students?.length || 0) === 0 || demoFeedback) && (
+        <div
+          className={`rounded-lg border px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs ${
+            settings?.demoDataActive
+              ? 'bg-amber-50 border-amber-300 text-amber-950'
+              : 'bg-sky-50 border-sky-200 text-sky-950'
+          }`}
+        >
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+            <Database
+              className={`w-4 h-4 shrink-0 mt-0.5 sm:mt-0 ${
+                settings?.demoDataActive ? 'text-amber-700' : 'text-sky-700'
+              }`}
+            />
+            <div className="min-w-0">
+              {settings?.demoDataActive ? (
+                <p className="leading-snug">
+                  <strong className="font-bold">Demo Data Active</strong> ({data.Students?.length || 0} Students ·{' '}
+                  {data.Classes?.length || 0} Classes · {data.Discounts?.length || 0} Discounts ·{' '}
+                  {data.FeeCollection?.length || 0} Receipts) — Test all modules freely, then delete demo data whenever you are ready for live records.
+                </p>
+              ) : (
+                <p className="leading-snug">
+                  <strong className="font-bold">Workspace Empty</strong> — Load realistic sample students, classes, fees, fixed/% discounts, receipts &amp; exams to test everything, and delete it anytime later.
+                </p>
+              )}
+              {demoFeedback && (
+                <p
+                  className={`mt-1 text-[11px] font-semibold ${
+                    demoFeedback.type === 'ok' ? 'text-emerald-700' : 'text-red-700'
+                  }`}
+                >
+                  {demoFeedback.text}
+                </p>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!settings?.demoDataActive && (
+              <button
+                type="button"
+                disabled={demoBusy}
+                onClick={handleLoadDemoData}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <Database className="w-3.5 h-3.5" />
+                <span>{demoBusy ? 'Loading...' : 'Add Demo Data'}</span>
+              </button>
+            )}
+            {settings?.demoDataActive && !demoConfirmDelete && (
+              <button
+                type="button"
+                disabled={demoBusy}
+                onClick={() => setDemoConfirmDelete(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-red-600 hover:bg-red-700 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete Demo Data</span>
+              </button>
+            )}
+            {settings?.demoDataActive && demoConfirmDelete && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={demoBusy}
+                  onClick={handleDeleteDemoData}
+                  className="px-3 py-1.5 rounded-md bg-red-700 hover:bg-red-800 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {demoBusy ? 'Deleting...' : 'Confirm Delete All Demo Data'}
+                </button>
+                <button
+                  type="button"
+                  disabled={demoBusy}
+                  onClick={() => setDemoConfirmDelete(false)}
+                  className="px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Top Header Status Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Session Card */}
@@ -746,10 +1497,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {canSettings && (
               <button
                 type="button"
-                onClick={() => onNavigate('settings')}
-                className="mt-1 bg-black/20 hover:bg-black/30 text-white text-[11px] px-2 py-0.5 rounded font-medium transition-colors inline-block"
+                onClick={() => onNavigate('settings', 'session')}
+                className="mt-1 bg-black/20 hover:bg-black/30 text-white text-[11px] px-2 py-0.5 rounded font-medium transition-colors inline-block cursor-pointer"
               >
-                Change Session
+                Session Setting →
               </button>
             )}
           </div>
@@ -836,17 +1587,109 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </div>
 
-      {/* Main Dashboard Grid (Moved Above Operations & Defaulters) */}
+      {/* Quick Actions Panel matching screenshot */}
+      <div className="bg-white border border-slate-200/90 rounded-2xl shadow-xs p-5 md:p-6 space-y-4">
+        {/* Header */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3.5">
+          {/* Title */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <Zap className="w-5 h-5 text-amber-500 fill-amber-400 shrink-0" />
+            <h2 className="text-lg md:text-xl font-bold text-slate-800 tracking-tight">Quick Actions</h2>
+          </div>
+
+          {/* Search Bar */}
+          <div className="relative flex-1 max-w-full sm:max-w-md sm:mx-4">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={quickActionSearch}
+              onChange={(e) => setQuickActionSearch(e.target.value)}
+              placeholder="Find an app... (e.g. Fees)"
+              className="w-full pl-9 pr-8 py-2 bg-slate-50 hover:bg-slate-100/70 focus:bg-white border border-slate-200 rounded-xl text-xs md:text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+            />
+            {quickActionSearch && (
+              <button
+                type="button"
+                onClick={() => setQuickActionSearch('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 text-xs font-bold"
+                title="Clear search"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+
+          {/* View All Button */}
+          <button
+            type="button"
+            onClick={() => setQuickActionSearch('')}
+            className="px-4 py-2 border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs md:text-sm font-semibold rounded-xl shadow-2xs transition-colors shrink-0 text-center cursor-pointer"
+          >
+            View All
+          </button>
+        </div>
+
+        {/* 24-Action Grid */}
+        {filteredQuickActions.length > 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 pt-1">
+            {filteredQuickActions.map((action) => {
+              const ActionIcon = action.Icon;
+              return (
+                <button
+                  key={action.id}
+                  type="button"
+                  onClick={() => {
+                    if (action.isExternal && action.href) {
+                      window.location.href = action.href;
+                    } else if (action.section) {
+                      onNavigate(action.section, action.subTab);
+                    }
+                  }}
+                  className="group relative flex items-center gap-3.5 px-4 py-3.5 rounded-2xl text-white font-medium shadow-2xs hover:shadow-md hover:brightness-110 active:scale-[0.98] transition-all text-left min-h-[58px] overflow-hidden focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-slate-400 cursor-pointer"
+                  style={{ backgroundColor: action.bgColor }}
+                >
+                  {ActionIcon ? (
+                    <>
+                      <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0">
+                        <ActionIcon className="w-5 h-5 text-white/95 group-hover:scale-110 transition-transform shrink-0" />
+                      </div>
+                      <span className="text-xs sm:text-[13px] font-semibold leading-tight text-white whitespace-pre-line">
+                        {action.label}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="w-full text-center text-xs sm:text-[13px] font-semibold leading-tight text-white">
+                      {action.label}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="py-8 text-center text-slate-500 text-sm">
+            No matching actions found for &quot;{quickActionSearch}&quot;.
+            <button
+              type="button"
+              onClick={() => setQuickActionSearch('')}
+              className="ml-2 text-blue-600 underline font-semibold"
+            >
+              Show all apps
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Main Dashboard Stats: Today's Collection & Student Donut Chart */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Today's Collection & Quick Action Grid (7 Cols) */}
-        <div className="lg:col-span-7 space-y-4">
-          {/* Today's Collection Box */}
-          <div className="bg-white border border-slate-200 rounded shadow-xs p-5">
+        {/* Left Column: Today's Collection Box (6 Cols) */}
+        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl shadow-xs p-5 flex flex-col justify-between">
+          <div>
             <div className="text-sm font-semibold text-slate-800 pb-3 border-b border-slate-100 flex items-center justify-between">
               <span>Today&apos;s Collection</span>
               <span className="text-xs text-slate-400 font-mono">Live Counter</span>
             </div>
-            <div className="mt-4 flex items-center justify-between bg-emerald-50 border border-emerald-200 rounded p-4">
+            <div className="mt-4 flex items-center justify-between bg-emerald-50 border border-emerald-200 rounded-lg p-4">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded bg-[#00a65a] text-white flex items-center justify-center font-bold text-lg">
                   ₹
@@ -868,111 +1711,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </button>
               )}
             </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-3 pt-2">
+              <div className="p-3 bg-slate-50 border border-slate-100 rounded-lg">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase">Expected Daily Fee</div>
+                <div className="text-base font-bold font-mono text-slate-800 mt-0.5">
+                  {formatINR(feeExpectedTodayStats.expectedToday)}
+                </div>
+              </div>
+              <div className="p-3 bg-slate-50 border border-slate-100 rounded-lg">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase">Today&apos;s Receipts</div>
+                <div className="text-base font-bold font-mono text-slate-800 mt-0.5">
+                  {feeExpectedTodayStats.receiptCountToday} Receipts
+                </div>
+              </div>
+            </div>
           </div>
 
-          {/* Quick Action Tiles matching the user's ERP layout */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {canStudents && (
-              <button
-                type="button"
-                onClick={() => onNavigate('students', 'admit')}
-                className="bg-[#00c0ef] hover:bg-[#00acd7] text-white p-3 rounded shadow-xs flex flex-col items-center justify-center gap-1.5 transition-colors group"
-              >
-                <UserPlus className="w-6 h-6 text-white group-hover:scale-110 transition-transform" />
-                <span className="text-xs font-semibold">New Admission</span>
-              </button>
-            )}
-
-            {canCollectFee && (
-              <button
-                type="button"
-                onClick={() => onNavigate('fees', 'collect')}
-                className="bg-[#00a65a] hover:bg-[#008d4c] text-white p-3 rounded shadow-xs flex flex-col items-center justify-center gap-1.5 transition-colors group"
-              >
-                <IndianRupee className="w-6 h-6 text-white group-hover:scale-110 transition-transform" />
-                <span className="text-xs font-semibold">Fee By ID</span>
-              </button>
-            )}
-
-            {canReports && (
-              <button
-                type="button"
-                onClick={() => onNavigate('fee-payment-status')}
-                className="bg-[#00a65a] hover:bg-[#008d4c] text-white p-3 rounded shadow-xs flex flex-col items-center justify-center gap-1.5 transition-colors group"
-              >
-                <Search className="w-6 h-6 text-white group-hover:scale-110 transition-transform" />
-                <span className="text-xs font-semibold">Fee By Search</span>
-              </button>
-            )}
-
-            {canStudents && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('students')}
-                  className="bg-[#f39c12] hover:bg-[#e08e0b] text-white p-3 rounded shadow-xs flex flex-col items-center justify-center gap-1.5 transition-colors group"
-                >
-                  <Users className="w-6 h-6 text-white group-hover:scale-110 transition-transform" />
-                  <span className="text-xs font-semibold">Student List</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onNavigate('students')}
-                  className="bg-[#f39c12] hover:bg-[#e08e0b] text-white p-3 rounded shadow-xs flex flex-col items-center justify-center gap-1.5 transition-colors group"
-                >
-                  <GraduationCap className="w-6 h-6 text-white group-hover:scale-110 transition-transform" />
-                  <span className="text-xs font-semibold">Student Detail</span>
-                </button>
-              </>
-            )}
-
-            {canReports && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('report-receipts')}
-                  className="bg-[#00a65a] hover:bg-[#008d4c] text-white p-3 rounded shadow-xs flex flex-col items-center justify-center gap-1.5 transition-colors group"
-                >
-                  <Receipt className="w-6 h-6 text-white group-hover:scale-110 transition-transform" />
-                  <span className="text-xs font-semibold">Fee Receipt Book</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onNavigate('class-pending-fee')}
-                  className="bg-[#dd4b39] hover:bg-[#d73925] text-white p-3 rounded shadow-xs flex flex-col items-center justify-center gap-1.5 transition-colors group"
-                >
-                  <FileText className="w-6 h-6 text-white group-hover:scale-110 transition-transform" />
-                  <span className="text-xs font-semibold">Fee Pending Report</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onNavigate('report-receipts')}
-                  className="bg-[#00a65a] hover:bg-[#008d4c] text-white p-3 rounded shadow-xs flex flex-col items-center justify-center gap-1.5 transition-colors group"
-                >
-                  <IndianRupee className="w-6 h-6 text-white group-hover:scale-110 transition-transform" />
-                  <span className="text-xs font-semibold">Fee Payment Report</span>
-                </button>
-              </>
-            )}
-
-            {(canCollectFee || canReports) && (
-              <button
-                type="button"
-                onClick={() => onNavigate('fees', 'collect')}
-                className="bg-[#dd4b39] hover:bg-[#d73925] text-white p-3 rounded shadow-xs flex flex-col items-center justify-center gap-1.5 transition-colors group"
-              >
-                <FileSpreadsheet className="w-6 h-6 text-white group-hover:scale-110 transition-transform" />
-                <span className="text-xs font-semibold">Fee Collect</span>
-              </button>
-            )}
+          <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+            <span>Payment Gateways: UPI &amp; Razorpay Active</span>
+            <button
+              type="button"
+              onClick={() => onNavigate('fee-payment-status')}
+              className="text-blue-600 font-medium hover:underline cursor-pointer"
+            >
+              Verify Status →
+            </button>
           </div>
         </div>
 
-        {/* Right Column: Total Student Donut Chart Card (5 Cols) */}
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded shadow-xs p-5 flex flex-col justify-between">
+        {/* Right Column: Total Student Donut Chart Card (6 Cols) */}
+        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl shadow-xs p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 text-sm font-bold text-red-600">
               <span>Total Student : {summary?.totalStudents ?? activeStudentsList.length}</span>

@@ -1,8 +1,39 @@
-export const DEFAULT_SCHOOL_LOGO = '/src/assets/images/school_crest_logo_1796222288713.jpg';
+import type React from 'react';
+import defaultSchoolLogoAsset from '../assets/images/school_crest_logo_1796222288713.jpg';
+import defaultBoyAvatarAsset from '../assets/images/student_avatar_boy_1796222287624.jpg';
+import defaultGirlAvatarAsset from '../assets/images/student_avatar_girl_1796222289089.jpg';
+
+export const DEFAULT_SCHOOL_LOGO = defaultSchoolLogoAsset;
+
+const INLINE_CREST_FALLBACK_SVG =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="#1e3a8a" stroke="#facc15" stroke-width="3"/><path d="M16 26l16-8 16 8-16 8-16-8zm4 6v10c0 4 5.4 8 12 8s12-4 12-8V32l-12 6-12-6z" fill="#ffffff"/></svg>'
+  );
 
 export interface SchoolTitleImageLike {
   smallTitleImage?: string | null;
   largeTitleImage?: string | null;
+}
+
+export function getStudentAvatarFallback(gender?: string | null): string {
+  return gender === 'Female' ? defaultGirlAvatarAsset : defaultBoyAvatarAsset;
+}
+
+export function handleSchoolLogoError(e: React.SyntheticEvent<HTMLImageElement>): void {
+  const img = e.currentTarget;
+  const step = img.dataset.fallbackStep || '';
+  if (!step) {
+    img.dataset.fallbackStep = 'default';
+    if (img.src !== DEFAULT_SCHOOL_LOGO) {
+      img.src = DEFAULT_SCHOOL_LOGO;
+      return;
+    }
+  }
+  if (img.dataset.fallbackStep !== 'svg') {
+    img.dataset.fallbackStep = 'svg';
+    img.src = INLINE_CREST_FALLBACK_SVG;
+  }
 }
 
 /**

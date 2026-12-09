@@ -3,8 +3,11 @@ import JSZip from 'jszip';
 import QRCode from 'qrcode';
 import {
   Bell,
+  Calendar,
+  CalendarCheck,
   Check,
   CheckCircle2,
+  Clock,
   Code2,
   Copy,
   CreditCard,
@@ -13,10 +16,14 @@ import {
   ExternalLink,
   Image as ImageIcon,
   KeyRound,
+  Layers,
   MessageCircle,
+  Plus,
   QrCode,
   Send,
+  ShieldCheck,
   Smartphone,
+  Sparkles,
   Trash2,
   Upload,
   UserCheck,
@@ -25,6 +32,7 @@ import {
 import type { AuthUserPublic, ErpDatabase } from '../types/erp';
 import { apiRequest, formatDateIN, getClassNames, toCsv } from '../utils/format';
 import { buildGasProjectFiles } from '../utils/gasGenerator';
+import { buildLaravelProjectFiles } from '../utils/laravelGenerator';
 import {
   getSchoolAppIconUrl,
   getSchoolLogoUrl,
@@ -61,13 +69,16 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
 }) => {
   const isAdmin = user.role === 'admin';
   const classNames = useMemo(() => getClassNames(data), [data]);
-  const [tab, setTab] = useState<'backup' | 'gas' | 'users' | 'school' | 'phonepe' | 'deleted' | 'audit' | 'apprelease' | 'push' | 'whatsapp'>(() => {
+  const [tab, setTab] = useState<'backup' | 'gas' | 'laravel' | 'users' | 'school' | 'session' | 'phonepe' | 'deleted' | 'audit' | 'apprelease' | 'push' | 'whatsapp'>(() => {
     if (initialSubTab === 'gateways') return 'phonepe';
+    if (initialSubTab === 'session') return 'session';
     if (
       isAdmin &&
       (initialSubTab === 'backup' ||
         initialSubTab === 'gas' ||
+        initialSubTab === 'laravel' ||
         initialSubTab === 'school' ||
+        initialSubTab === 'session' ||
         initialSubTab === 'phonepe' ||
         initialSubTab === 'deleted' ||
         initialSubTab === 'audit' ||
@@ -84,11 +95,15 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
   useEffect(() => {
     if (isAdmin && initialSubTab === 'gateways') {
       setTab('phonepe');
+    } else if (isAdmin && initialSubTab === 'session') {
+      setTab('session');
     } else if (
       isAdmin &&
       (initialSubTab === 'backup' ||
         initialSubTab === 'gas' ||
+        initialSubTab === 'laravel' ||
         initialSubTab === 'school' ||
+        initialSubTab === 'session' ||
         initialSubTab === 'phonepe' ||
         initialSubTab === 'deleted' ||
         initialSubTab === 'audit' ||
@@ -106,11 +121,24 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
   const [selectedGasFile, setSelectedGasFile] = useState(gasFiles[0].filename);
   const [copied, setCopied] = useState(false);
 
+  const laravelFiles = useMemo(
+    () => buildLaravelProjectFiles(data.Settings?.schoolName || 'School ERP', data.Settings?.session || '2026–2027'),
+    [data.Settings?.schoolName, data.Settings?.session]
+  );
+  const [selectedLaravelFile, setSelectedLaravelFile] = useState(laravelFiles[0].filename);
+  const [laravelCopied, setLaravelCopied] = useState(false);
+
   // School settings form
   const [schoolForm, setSchoolForm] = useState({
     schoolName: data.Settings?.schoolName || 'School ERP',
     address: data.Settings?.address || '',
     session: data.Settings?.session || '2026–2027',
+    sessionStartDate: data.Settings?.sessionStartDate || '2026-04-01',
+    sessionEndDate: data.Settings?.sessionEndDate || '2027-03-31',
+    sessionTermStructure: data.Settings?.sessionTermStructure || 'Annual',
+    autoCarryForwardFee: data.Settings?.autoCarryForwardFee ?? true,
+    lockCompletedSessions: data.Settings?.lockCompletedSessions ?? false,
+    erpVersion: data.Settings?.erpVersion || 'v1.0',
     phone: data.Settings?.phone || '',
     smsSenderNumber: data.Settings?.smsSenderNumber || '',
     upiId: data.Settings?.upiId || '',
@@ -133,6 +161,12 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
       schoolName: s.schoolName || 'School ERP',
       address: s.address || '',
       session: s.session || '2026–2027',
+      sessionStartDate: s.sessionStartDate || '2026-04-01',
+      sessionEndDate: s.sessionEndDate || '2027-03-31',
+      sessionTermStructure: s.sessionTermStructure || 'Annual',
+      autoCarryForwardFee: s.autoCarryForwardFee ?? true,
+      lockCompletedSessions: s.lockCompletedSessions ?? false,
+      erpVersion: s.erpVersion || 'v1.0',
       phone: s.phone || '',
       smsSenderNumber: s.smsSenderNumber || '',
       upiId: s.upiId || '',
@@ -148,6 +182,95 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
       enableEnquiryPayment: s.enableEnquiryPayment ?? true,
     });
   }, [data.Settings]);
+
+  // Session switcher and modal state
+  const [showAddSessionModal, setShowAddSessionModal] = useState(false);
+  const [newSessionName, setNewSessionName] = useState('');
+  const [newSessionStartDate, setNewSessionStartDate] = useState('');
+  const [newSessionEndDate, setNewSessionEndDate] = useState('');
+  const [newSessionTerm, setNewSessionTerm] = useState<'Annual' | '2 Semesters' | '3 Terms' | '4 Quarters'>('Annual');
+  const [newSessionSetActive, setNewSessionSetActive] = useState(true);
+  const [sessionSwitching, setSessionSwitching] = useState<string | null>(null);
+
+  const defaultSessionsList = useMemo(() => [
+    { id: '2024-2025', name: '2024–2025', startDate: '2024-04-01', endDate: '2025-03-31', status: 'Archived' as const, termStructure: 'Annual' as const },
+    { id: '2025-2026', name: '2025–2026', startDate: '2025-04-01', endDate: '2026-03-31', status: 'Archived' as const, termStructure: 'Annual' as const },
+    { id: '2026-2027', name: '2026–2027', startDate: '2026-04-01', endDate: '2027-03-31', status: 'Active' as const, termStructure: 'Annual' as const, isDefault: true },
+    { id: '2027-2028', name: '2027–2028', startDate: '2027-04-01', endDate: '2028-03-31', status: 'Upcoming' as const, termStructure: 'Annual' as const },
+  ], []);
+
+  const activeSessionsList = useMemo(() => {
+    const list = data.Settings?.sessionsList;
+    if (list && Array.isArray(list) && list.length > 0) return list;
+    return defaultSessionsList;
+  }, [data.Settings?.sessionsList, defaultSessionsList]);
+
+  const handleSwitchSession = async (targetSession: string) => {
+    setBusy(true);
+    setSessionSwitching(targetSession);
+    setErr('');
+    setMsg('');
+    try {
+      const res = await apiRequest<{ message: string; state: Partial<ErpDatabase> }>(
+        '/api/settings/session/switch',
+        { method: 'POST', body: JSON.stringify({ session: targetSession }) },
+        token
+      );
+      onStateUpdate(res.state);
+      setSchoolForm((prev) => ({ ...prev, session: targetSession }));
+      setMsg(`Academic session switched to ${targetSession}. Fee receipt registers, class demands, and rosters are synchronized.`);
+    } catch (error: unknown) {
+      setErr(error instanceof Error ? error.message : 'Failed to switch academic session.');
+    } finally {
+      setBusy(false);
+      setSessionSwitching(null);
+    }
+  };
+
+  const handleCreateSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSessionName.trim()) {
+      setErr('Please specify a session title (e.g. 2027–2028).');
+      return;
+    }
+    setBusy(true);
+    setErr('');
+    setMsg('');
+    try {
+      const res = await apiRequest<{ message: string; state: Partial<ErpDatabase> }>(
+        '/api/settings/session/create',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: newSessionName.trim(),
+            startDate: newSessionStartDate || undefined,
+            endDate: newSessionEndDate || undefined,
+            termStructure: newSessionTerm,
+            setAsActive: newSessionSetActive,
+          }),
+        },
+        token
+      );
+      onStateUpdate(res.state);
+      if (newSessionSetActive) {
+        setSchoolForm((prev) => ({
+          ...prev,
+          session: newSessionName.trim(),
+          sessionStartDate: newSessionStartDate || prev.sessionStartDate,
+          sessionEndDate: newSessionEndDate || prev.sessionEndDate,
+        }));
+      }
+      setShowAddSessionModal(false);
+      setNewSessionName('');
+      setNewSessionStartDate('');
+      setNewSessionEndDate('');
+      setMsg(`New academic session "${newSessionName}" created successfully.`);
+    } catch (error: unknown) {
+      setErr(error instanceof Error ? error.message : 'Failed to create academic session.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   // Password management
   const [ownPass, setOwnPass] = useState({ currentPassword: '', newPassword: '' });
@@ -306,7 +429,7 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
 
   const handleDownloadJsonBackup = async () => {
@@ -315,9 +438,17 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
     setMsg('');
     try {
       const res = await apiRequest<Record<string, unknown>>('/api/backup/export', {}, token);
+      const rawSchool = String((res.school as string) || data.Settings?.schoolName || 'School_ERP');
+      const schoolSlug =
+        rawSchool
+          .replace(/[^a-zA-Z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '')
+          .slice(0, 48) || 'School_ERP';
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      const filename = `${schoolSlug}_Database_Backup_${dateStamp}.json`;
       const blob = new Blob([JSON.stringify(res, null, 2)], { type: 'application/json' });
-      downloadBlob(blob, `DAH_ERP_Backup_${new Date().toISOString().slice(0, 10)}.json`);
-      setMsg('Full JSON database backup downloaded.');
+      downloadBlob(blob, filename);
+      setMsg(`Database backup exported (${filename}).`);
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : 'Backup export failed.');
     } finally {
@@ -387,7 +518,7 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
       );
       onStateUpdate(res.state);
       setConfirmClearDemo(false);
-      setMsg('All student, staff, fee, attendance, exam, and accounting records have been cleared. Classes, subjects, fee setup, and admin login were preserved.');
+      setMsg('All demo classes, students, staff, fee, attendance, exam, and accounting records have been cleared. School settings and admin login were preserved.');
     } catch (error: unknown) {
       setErr(error instanceof Error ? error.message : 'Failed to clear data.');
     } finally {
@@ -435,6 +566,20 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
     const blob = await zip.generateAsync({ type: 'blob' });
     downloadBlob(blob, 'Dream_Academy_Hazirhat_GAS_ERP.zip');
     setMsg('Downloaded complete 12-file Google Apps Script Web App source bundle.');
+  };
+
+  const handleDownloadLaravelZip = async () => {
+    const zip = new JSZip();
+    laravelFiles.forEach((f) => zip.file(f.filename, f.code));
+    const rawSchool = String(data.Settings?.schoolName || 'School_ERP');
+    const schoolSlug =
+      rawSchool
+        .replace(/[^a-zA-Z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 40) || 'School_ERP';
+    const blob = await zip.generateAsync({ type: 'blob' });
+    downloadBlob(blob, `${schoolSlug}_PHP_Laravel_11_ERP.zip`);
+    setMsg(`Downloaded complete PHP Laravel 11 + MySQL starter bundle (${laravelFiles.length} files).`);
   };
 
   const handleSaveSchool = async (e: React.FormEvent) => {
@@ -499,10 +644,12 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
   };
 
   const activeGasObj = gasFiles.find((f) => f.filename === selectedGasFile) || gasFiles[0];
+  const activeLaravelObj = laravelFiles.find((f) => f.filename === selectedLaravelFile) || laravelFiles[0];
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
         {isAdmin && (
           <>
             <button
@@ -525,12 +672,36 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setTab('laravel')}
+              className={`px-3.5 py-2 text-xs font-medium rounded-md whitespace-nowrap flex items-center gap-1.5 ${
+                tab === 'laravel'
+                  ? 'bg-rose-700 text-white shadow-sm font-semibold'
+                  : 'text-rose-800 bg-rose-50/80 hover:bg-rose-100'
+              }`}
+            >
+              <Code2 className="w-3.5 h-3.5" />
+              <span>PHP Laravel Export ({laravelFiles.length} Files)</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setTab('school')}
               className={`px-3.5 py-2 text-xs font-medium rounded-md whitespace-nowrap ${
                 tab === 'school' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
               }`}
             >
               School Settings
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('session')}
+              className={`px-3.5 py-2 text-xs font-semibold rounded-md whitespace-nowrap flex items-center gap-1.5 transition-colors ${
+                tab === 'session'
+                  ? 'bg-amber-600 text-white shadow-sm'
+                  : 'text-amber-900 bg-amber-50/80 hover:bg-amber-100'
+              }`}
+            >
+              <Calendar className="w-3.5 h-3.5 text-amber-500" />
+              <span>Session Setting</span>
             </button>
             <button
               type="button"
@@ -614,6 +785,18 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
             </button>
           </>
         )}
+        </div>
+        {isAdmin && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={handleDownloadJsonBackup}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold shadow-sm disabled:opacity-50 whitespace-nowrap cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{busy ? 'Exporting Backup...' : 'Download Database Backup'}</span>
+          </button>
+        )}
       </div>
 
       {msg && <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">{msg}</div>}
@@ -655,10 +838,10 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
                 type="button"
                 disabled={busy}
                 onClick={handleDownloadJsonBackup}
-                className="flex items-center justify-center gap-2 py-3 px-4 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50"
+                className="flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
-                <span>Download Full JSON Snapshot</span>
+                <span>{busy ? 'Exporting Backup...' : 'Download Database Backup'}</span>
               </button>
 
               <label className="flex items-center justify-center gap-2 py-3 px-4 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50 cursor-pointer">
@@ -760,7 +943,7 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
                 Reset / Clear All Demo &amp; Transactional Data
               </h4>
               <p className="text-xs text-slate-600 mt-1">
-                Deletes all students, teachers, parents, fee demands/receipts, attendance, exams, marks, salaries, expenses, notices, and certificates while keeping School Settings, Classes, Subjects, Fee Setup, and your Administrator account.
+                Deletes all demo classes, subjects, fee structures, students, teachers, parents, fee demands/receipts, attendance, exams, marks, salaries, expenses, notices, and certificates while keeping School Settings and your Administrator account.
               </p>
             </div>
             {!confirmClearDemo ? (
@@ -855,6 +1038,81 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
               </div>
               <pre className="text-[11px] font-mono overflow-x-auto max-h-[500px] leading-relaxed">
                 <code>{activeGasObj.code}</code>
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PHP LARAVEL 11 + MYSQL CONVERSION BUNDLE */}
+      {tab === 'laravel' && isAdmin && (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Code2 className="w-4 h-4 text-rose-700" />
+                <span>PHP Laravel 11 + MySQL School ERP Export ({laravelFiles.length} Modules)</span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Includes MySQL schema migration, Eloquent models, Fixed/% Monthly Fee Discount service, REST API &amp; A4 Blade templates (Exam Schedule 4/A4, Demand Slip 4/A4, Desk Slip 8/A4), plus <code className="font-mono text-rose-700">php artisan erp:import-backup</code>.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleDownloadJsonBackup}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 text-xs font-semibold hover:bg-emerald-100 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export JSON Data First</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadLaravelZip}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-700 text-white text-xs font-semibold hover:bg-rose-800 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download PHP Laravel Project (.zip)</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12">
+            <div className="lg:col-span-4 border-r border-slate-200 divide-y divide-slate-100 max-h-[560px] overflow-y-auto">
+              {laravelFiles.map((f) => (
+                <button
+                  key={f.filename}
+                  type="button"
+                  onClick={() => setSelectedLaravelFile(f.filename)}
+                  className={`w-full text-left px-4 py-3 text-xs transition-colors ${
+                    selectedLaravelFile === f.filename ? 'bg-rose-50 text-rose-900 font-semibold' : 'text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="font-mono break-all">{f.filename}</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5 line-clamp-2">{f.description}</div>
+                </button>
+              ))}
+            </div>
+
+            <div className="lg:col-span-8 p-4 bg-slate-950 text-slate-100">
+              <div className="flex items-center justify-between pb-3 mb-3 border-b border-slate-800">
+                <span className="font-mono text-xs text-slate-300">{activeLaravelObj.filename}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(activeLaravelObj.code);
+                    setLaravelCopied(true);
+                    setTimeout(() => setLaravelCopied(false), 1800);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs text-white cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{laravelCopied ? 'Copied!' : 'Copy Code'}</span>
+                </button>
+              </div>
+              <pre className="text-[11px] font-mono overflow-x-auto max-h-[500px] leading-relaxed">
+                <code>{activeLaravelObj.code}</code>
               </pre>
             </div>
           </div>
@@ -1109,6 +1367,483 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
               Save School Settings
             </button>
           </form>
+        </div>
+      )}
+
+      {/* SESSION SETTING & ERP VERSION 1.0 */}
+      {tab === 'session' && isAdmin && (
+        <div className="space-y-6">
+          {/* ERP Version 1.0 & Master Session Banner */}
+          <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-blue-950 text-white rounded-xl p-6 shadow-md border border-indigo-900/50 relative overflow-hidden">
+            <div className="relative z-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-500/20 text-blue-300 border border-blue-400/30 text-xs font-bold tracking-wide uppercase">
+                    <Sparkles className="w-3.5 h-3.5 text-blue-400" />
+                    ERP Version 1.0 (Enterprise Release)
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 text-[11px] font-semibold">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                    Production Core Stable
+                  </span>
+                </div>
+                <h2 className="text-2xl font-bold font-display tracking-tight text-white flex items-center gap-2.5">
+                  <Calendar className="w-6 h-6 text-amber-400" />
+                  <span>Academic Session Setting</span>
+                </h2>
+                <p className="text-slate-300 text-xs max-w-2xl leading-relaxed">
+                  Manage active school academic sessions, session transition dates, automatic fee carry-forward rules, and session-specific fee receipts and rosters across ERP Version 1.0.
+                </p>
+              </div>
+
+              {/* Active Session Status Box */}
+              <div className="bg-white/10 backdrop-blur-md border border-white/15 rounded-xl p-4 text-center min-w-[200px] shrink-0">
+                <div className="text-[11px] font-semibold tracking-wider text-amber-300 uppercase">ACTIVE SESSION</div>
+                <div className="text-2xl font-black font-mono tracking-tight text-white mt-0.5">
+                  {schoolForm.session || '2026–2027'}
+                </div>
+                <div className="text-[11px] text-slate-300 mt-1">
+                  {schoolForm.sessionStartDate ? formatDateIN(schoolForm.sessionStartDate) : '01 Apr 2026'} —{' '}
+                  {schoolForm.sessionEndDate ? formatDateIN(schoolForm.sessionEndDate) : '31 Mar 2027'}
+                </div>
+              </div>
+            </div>
+
+            {/* Quick KPI stats synced with this session */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-6 pt-5 border-t border-white/10 text-xs">
+              <div className="bg-black/20 rounded-lg p-3">
+                <div className="text-slate-400 text-[11px]">Enrolled Students</div>
+                <div className="text-lg font-bold font-mono text-white mt-0.5">
+                  {(data.Students || []).filter((s) => s.status !== 'Discontinued').length} Active
+                </div>
+              </div>
+              <div className="bg-black/20 rounded-lg p-3">
+                <div className="text-slate-400 text-[11px]">Academic Classes</div>
+                <div className="text-lg font-bold font-mono text-white mt-0.5">{classNames.length} Classes</div>
+              </div>
+              <div className="bg-black/20 rounded-lg p-3">
+                <div className="text-slate-400 text-[11px]">Fee Receipts Book</div>
+                <div className="text-lg font-bold font-mono text-white mt-0.5">
+                  {(data.FeeCollection || []).length} Receipts
+                </div>
+              </div>
+              <div className="bg-black/20 rounded-lg p-3">
+                <div className="text-slate-400 text-[11px]">ERP Version Core</div>
+                <div className="text-lg font-bold font-mono text-emerald-400 mt-0.5">v1.0.4-LTS</div>
+              </div>
+            </div>
+          </div>
+
+          {/* Active Session Configuration Form */}
+          <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-5">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div>
+                <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-amber-600" />
+                  <span>Active Session Configuration</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  All generated fee receipts, demand slips, student ledgers, and class report cards default to this academic year.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddSessionModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shadow-xs cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add New Session</span>
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveSchool} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Academic Session Title <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={schoolForm.session}
+                    onChange={(e) => setSchoolForm({ ...schoolForm, session: e.target.value })}
+                    placeholder="e.g. 2026–2027"
+                    className="w-full px-3 py-2 text-xs font-mono font-semibold border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+                    required
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">Format: YYYY–YYYY (e.g. 2026–2027)</p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Session Start Date</label>
+                  <input
+                    type="date"
+                    value={schoolForm.sessionStartDate}
+                    onChange={(e) => setSchoolForm({ ...schoolForm, sessionStartDate: e.target.value })}
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">Official start date of classes (e.g. 01 Apr 2026)</p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Session End Date</label>
+                  <input
+                    type="date"
+                    value={schoolForm.sessionEndDate}
+                    onChange={(e) => setSchoolForm({ ...schoolForm, sessionEndDate: e.target.value })}
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">Session conclusion &amp; rollover date (e.g. 31 Mar 2027)</p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Term / Examination System Structure
+                  </label>
+                  <select
+                    value={schoolForm.sessionTermStructure}
+                    onChange={(e) => setSchoolForm({ ...schoolForm, sessionTermStructure: e.target.value as any })}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 bg-white"
+                  >
+                    <option value="Annual">Annual Academic System (12 Months, Apr to Mar)</option>
+                    <option value="2 Semesters">Semester System (Semester 1 &amp; Semester 2)</option>
+                    <option value="3 Terms">Trimester System (Term 1, Term 2 &amp; Term 3)</option>
+                    <option value="4 Quarters">Quarterly System (Q1, Q2, Q3 &amp; Q4)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    ERP Platform Version Tag
+                  </label>
+                  <input
+                    type="text"
+                    value={schoolForm.erpVersion}
+                    onChange={(e) => setSchoolForm({ ...schoolForm, erpVersion: e.target.value })}
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg bg-slate-50 text-slate-700 font-semibold"
+                    readOnly
+                  />
+                </div>
+              </div>
+
+              {/* Session Automation Rules */}
+              <div className="pt-3 border-t border-slate-100 space-y-3">
+                <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
+                  Session Progression &amp; Accounting Rules
+                </h4>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <label className="flex items-start gap-3 p-3 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-slate-50 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={schoolForm.autoCarryForwardFee}
+                      onChange={(e) => setSchoolForm({ ...schoolForm, autoCarryForwardFee: e.target.checked })}
+                      className="mt-0.5 rounded text-blue-600 focus:ring-blue-500"
+                    />
+                    <div className="text-xs">
+                      <div className="font-semibold text-slate-900">Auto Carry Forward Pending Fees</div>
+                      <div className="text-slate-500 text-[11px] mt-0.5">
+                        When switching or rolling over sessions, automatically carry over unpaid student balances as Opening Dues.
+                      </div>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-3 p-3 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-slate-50 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={schoolForm.lockCompletedSessions}
+                      onChange={(e) => setSchoolForm({ ...schoolForm, lockCompletedSessions: e.target.checked })}
+                      className="mt-0.5 rounded text-blue-600 focus:ring-blue-500"
+                    />
+                    <div className="text-xs">
+                      <div className="font-semibold text-slate-900">Lock Past Session Attendance &amp; Marks</div>
+                      <div className="text-slate-500 text-[11px] mt-0.5">
+                        Prevent modification of examination scores and attendance registers belonging to archived historical sessions.
+                      </div>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              <div className="pt-3 flex items-center justify-end">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-5 py-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shadow-xs flex items-center gap-2 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{busy ? 'Saving...' : 'Save Session Setting'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {/* Academic Sessions Directory & 1-Click Switcher */}
+          <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div>
+                <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-blue-700" />
+                  <span>Academic Sessions Directory &amp; 1-Click Switcher</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Click &quot;Switch to this Session&quot; to switch the active operational year across the whole ERP without losing any historical data.
+                </p>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 text-slate-700 uppercase font-bold text-[11px] border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 py-3">Session Title</th>
+                    <th className="px-4 py-3">Academic Duration</th>
+                    <th className="px-4 py-3">Term System</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {activeSessionsList.map((item) => {
+                    const isActive = item.name === schoolForm.session || item.id === schoolForm.session;
+                    return (
+                      <tr key={item.id} className={isActive ? 'bg-amber-50/50 font-medium' : 'hover:bg-slate-50/50'}>
+                        <td className="px-4 py-3">
+                          <div className="font-bold font-mono text-slate-900 flex items-center gap-2">
+                            <span>{item.name}</span>
+                            {isActive && (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                                Current Active
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-slate-600">
+                          {item.startDate ? formatDateIN(item.startDate) : '01 Apr'} —{' '}
+                          {item.endDate ? formatDateIN(item.endDate) : '31 Mar'}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600">{item.termStructure || 'Annual'}</td>
+                        <td className="px-4 py-3">
+                          {isActive ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold text-[11px]">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+                              Active
+                            </span>
+                          ) : item.status === 'Archived' ? (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 font-medium text-[11px]">
+                              Archived
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-sky-100 text-sky-800 font-medium text-[11px]">
+                              Upcoming
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          {isActive ? (
+                            <span className="text-amber-800 font-semibold text-xs flex items-center justify-end gap-1">
+                              <Check className="w-3.5 h-3.5 text-amber-600" />
+                              Active Operational
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busy && sessionSwitching === item.name}
+                              onClick={() => handleSwitchSession(item.name)}
+                              className="px-3 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white font-semibold text-xs shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {busy && sessionSwitching === item.name ? 'Switching...' : 'Switch to this Session'}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Modal / Add Session Dialog */}
+          {showAddSessionModal && (
+            <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+              <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 space-y-4 border border-slate-200">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                  <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <CalendarCheck className="w-4 h-4 text-amber-600" />
+                    <span>Create New Academic Session</span>
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddSessionModal(false)}
+                    className="p-1 rounded text-slate-400 hover:text-slate-600 text-sm font-bold"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <form onSubmit={handleCreateSession} className="space-y-3 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Academic Session Name <span className="text-rose-600">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={newSessionName}
+                      onChange={(e) => setNewSessionName(e.target.value)}
+                      placeholder="e.g. 2027–2028"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono font-semibold"
+                      required
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Start Date</label>
+                      <input
+                        type="date"
+                        value={newSessionStartDate}
+                        onChange={(e) => setNewSessionStartDate(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">End Date</label>
+                      <input
+                        type="date"
+                        value={newSessionEndDate}
+                        onChange={(e) => setNewSessionEndDate(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Term Structure</label>
+                    <select
+                      value={newSessionTerm}
+                      onChange={(e) => setNewSessionTerm(e.target.value as any)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="Annual">Annual (Apr – Mar)</option>
+                      <option value="2 Semesters">2 Semesters</option>
+                      <option value="3 Terms">3 Trimesters</option>
+                      <option value="4 Quarters">4 Quarters</option>
+                    </select>
+                  </div>
+
+                  <label className="flex items-center gap-2 pt-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newSessionSetActive}
+                      onChange={(e) => setNewSessionSetActive(e.target.checked)}
+                      className="rounded text-amber-600 focus:ring-amber-500"
+                    />
+                    <span className="font-semibold text-slate-800">Set as Active Academic Session immediately</span>
+                  </label>
+
+                  <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddSessionModal(false)}
+                      className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 font-medium hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold shadow-xs"
+                    >
+                      {busy ? 'Creating...' : 'Create Session'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* ERP Version 1.0 Enterprise Architecture & Verified Modules Matrix */}
+          <div className="bg-slate-900 text-white border border-slate-800 rounded-xl p-6 shadow-md space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <ShieldCheck className="w-5 h-5 text-emerald-400" />
+                <div>
+                  <h3 className="font-display text-sm font-bold text-white tracking-wide">
+                    School ERP Version 1.0 System Architecture &amp; Verified Modules
+                  </h3>
+                  <p className="text-slate-400 text-xs mt-0.5">
+                    Official enterprise release specification. All 24 core modules and mobile synchronizers active.
+                  </p>
+                </div>
+              </div>
+              <span className="px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-xs font-mono font-bold">
+                ERP Version 1.0.4-LTS
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs pt-1">
+              <div className="bg-slate-800/80 border border-slate-700/60 rounded-lg p-3 space-y-1">
+                <div className="text-emerald-400 font-bold flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Fee Management &amp; Ledger</span>
+                </div>
+                <p className="text-slate-300 text-[11px] leading-relaxed">
+                  Fee collection by student ID, demand slips, automated fee receipts, UPI QR payments, and discount rules.
+                </p>
+              </div>
+
+              <div className="bg-slate-800/80 border border-slate-700/60 rounded-lg p-3 space-y-1">
+                <div className="text-emerald-400 font-bold flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Student Master &amp; Admissions</span>
+                </div>
+                <p className="text-slate-300 text-[11px] leading-relaxed">
+                  Auto-admission numbering, class-wise roll sheets, student identity cards, and transfer certificates.
+                </p>
+              </div>
+
+              <div className="bg-slate-800/80 border border-slate-700/60 rounded-lg p-3 space-y-1">
+                <div className="text-emerald-400 font-bold flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Session Progression &amp; Rollover</span>
+                </div>
+                <p className="text-slate-300 text-[11px] leading-relaxed">
+                  Academic session switching, carry-forward unpaid balances, and session-locked exam marks and attendance.
+                </p>
+              </div>
+
+              <div className="bg-slate-800/80 border border-slate-700/60 rounded-lg p-3 space-y-1">
+                <div className="text-emerald-400 font-bold flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Examinations &amp; Marks Sheets</span>
+                </div>
+                <p className="text-slate-300 text-[11px] leading-relaxed">
+                  Admit cards, exam scheduling, live shareable teacher marks sheets, and automated grade calculation.
+                </p>
+              </div>
+
+              <div className="bg-slate-800/80 border border-slate-700/60 rounded-lg p-3 space-y-1">
+                <div className="text-emerald-400 font-bold flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Multi-Portal Self-Service</span>
+                </div>
+                <p className="text-slate-300 text-[11px] leading-relaxed">
+                  Dedicated self-service portals for Administrators, Teachers, Parents, and Students with role-based access.
+                </p>
+              </div>
+
+              <div className="bg-slate-800/80 border border-slate-700/60 rounded-lg p-3 space-y-1">
+                <div className="text-emerald-400 font-bold flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Mobile APK &amp; WhatsApp Cloud</span>
+                </div>
+                <p className="text-slate-300 text-[11px] leading-relaxed">
+                  Direct Android APK installation, PWA mobile compliance, and automated WhatsApp payment/receipt alerts.
+                </p>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

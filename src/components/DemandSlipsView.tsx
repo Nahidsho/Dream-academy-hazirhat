@@ -48,9 +48,16 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
   const sections = data.Sections || [];
   const settings = data.Settings;
 
-  // Filter Panel Controls matching Attachment 1 & 4
+  const sessionOptions = useMemo(() => {
+    const list = (settings?.sessionsList || []).map((s) => s.name).filter(Boolean);
+    const active = settings?.session || '2026–2027';
+    if (!list.includes(active)) list.unshift(active);
+    return Array.from(new Set(list));
+  }, [settings?.sessionsList, settings?.session]);
+
+  // Draft Filter Panel Controls
   const [formatMode, setFormatMode] = useState<DemandFormat>('format1');
-  const [selectedSession, setSelectedSession] = useState<string>(settings?.session || '2026-2027');
+  const [selectedSession, setSelectedSession] = useState<string>(settings?.session || '2026–2027');
   const [selectedClass, setSelectedClass] = useState<string>('All');
   const [selectedSection, setSelectedSection] = useState<string>('All');
   const [includeOptionalFee, setIncludeOptionalFee] = useState<boolean>(true);
@@ -60,22 +67,32 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
   const [tickedMonths, setTickedMonths] = useState<AcademicMonth[]>([...ACADEMIC_MONTHS]);
   const [rteFilter, setRteFilter] = useState<RteFilter>('all');
 
-  // Active applied filter snapshot (updated on FILTER button or auto on data change)
+  // Active applied filter snapshot (committed when clicking FILTER)
   const [appliedFilter, setAppliedFilter] = useState({
+    formatMode: 'format1' as DemandFormat,
+    selectedSession: settings?.session || '2026–2027',
     selectedClass: 'All',
     selectedSection: 'All',
+    includeOptionalFee: true,
+    slipText: 'Kindly pay the fee before 15th of this month',
+    slipDate: new Date().toISOString().slice(0, 10),
+    includeBalanceCol: true,
+    tickedMonths: [...ACADEMIC_MONTHS] as AcademicMonth[],
     rteFilter: 'all' as RteFilter,
+    nonce: 0,
   });
 
   // Selected student IDs for printing demand slips
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
-  const [showSlipsPreview, setShowSlipsPreview] = useState<boolean>(true);
+  const [showSlipsPreview, setShowSlipsPreview] = useState<boolean>(false);
+  const [filterNotice, setFilterNotice] = useState<string | null>(null);
   const slipsContainerRef = useRef<HTMLDivElement | null>(null);
   const slipsPreviewAnchorRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (settings?.session) {
       setSelectedSession(settings.session);
+      setAppliedFilter((prev) => ({ ...prev, selectedSession: settings.session || prev.selectedSession }));
     }
   }, [settings?.session]);
 
@@ -100,6 +117,12 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
     }
   };
 
+  const selectMonthsUpToCurrent = () => {
+    const jsMonth = new Date().getMonth(); // 0=Jan..11=Dec; Academic: Apr(3)->0 .. Mar(2)->11
+    const academicIdx = jsMonth >= 3 ? jsMonth - 3 : jsMonth + 9;
+    setTickedMonths(ACADEMIC_MONTHS.slice(0, academicIdx + 1));
+  };
+
   const toggleMonth = (m: AcademicMonth) => {
     setTickedMonths((prev) => {
       const exists = prev.includes(m);
@@ -108,96 +131,89 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
     });
   };
 
-  const applyFilter = () => {
-    setAppliedFilter({
-      selectedClass,
-      selectedSection,
-      rteFilter,
-    });
-  };
+  const hasPendingDraftChanges = useMemo(() => {
+    if (formatMode !== appliedFilter.formatMode) return true;
+    if (selectedSession !== appliedFilter.selectedSession) return true;
+    if (selectedClass !== appliedFilter.selectedClass) return true;
+    if (selectedSection !== appliedFilter.selectedSection) return true;
+    if (includeOptionalFee !== appliedFilter.includeOptionalFee) return true;
+    if (includeBalanceCol !== appliedFilter.includeBalanceCol) return true;
+    if (rteFilter !== appliedFilter.rteFilter) return true;
+    if (slipDate !== appliedFilter.slipDate) return true;
+    if (slipText !== appliedFilter.slipText) return true;
+    if (tickedMonths.length !== appliedFilter.tickedMonths.length) return true;
+    return tickedMonths.some((m, i) => appliedFilter.tickedMonths[i] !== m);
+  }, [
+    formatMode,
+    selectedSession,
+    selectedClass,
+    selectedSection,
+    includeOptionalFee,
+    includeBalanceCol,
+    rteFilter,
+    slipDate,
+    slipText,
+    tickedMonths,
+    appliedFilter,
+  ]);
 
-  const scopedSummaries = useMemo(() => {
-    return feeSummaries.filter((s) => {
-      if (appliedFilter.selectedClass !== 'All' && s.student.className !== appliedFilter.selectedClass) {
+  const computeRowsForFilter = (filterSnap: typeof appliedFilter): ComputedStudentRow[] => {
+    const activeMonthSet = new Set(filterSnap.tickedMonths);
+    const showOldBalance = filterSnap.includeBalanceCol && filterSnap.formatMode !== 'without-old-balance';
+
+    const scoped = feeSummaries.filter((s) => {
+      if (filterSnap.selectedClass !== 'All' && s.student.className !== filterSnap.selectedClass) {
         return false;
       }
-      if (appliedFilter.selectedSection !== 'All' && s.student.section !== appliedFilter.selectedSection) {
+      if (filterSnap.selectedSection !== 'All' && s.student.section !== filterSnap.selectedSection) {
         return false;
       }
       const isRte = Boolean(s.student.isRte);
-      if (appliedFilter.rteFilter === 'rte' && !isRte) return false;
-      if (appliedFilter.rteFilter === 'non-rte' && isRte) return false;
+      if (filterSnap.rteFilter === 'rte' && !isRte) return false;
+      if (filterSnap.rteFilter === 'non-rte' && isRte) return false;
       return true;
     });
-  }, [feeSummaries, appliedFilter]);
 
-  // Compute pending fee matrix & slip particulars per student
-  const studentRows: ComputedStudentRow[] = useMemo(() => {
-    const activeMonthSet = new Set(tickedMonths);
-    const showOldBalance = includeBalanceCol && formatMode !== 'without-old-balance';
-
-    return scopedSummaries.map((s) => {
+    return scoped.map((s) => {
       const student = s.student;
-      // Cash-only breakdown to identify strictly PAID months and cash-only Old Balance
-      const cashOnlySummary: StudentFeeSummary = {
-        ...s,
-        approvedDiscounts: 0,
-      };
-      const cashBd = getStudentMonthsBreakdown(
-        cashOnlySummary,
+      const bd = getStudentMonthsBreakdown(
+        s,
         feeDemands,
         feeStructure,
         feeItems,
         feeFrequencies,
-        []
+        discounts
       );
 
-      // Discounts apply strictly to Monthly Tuition Fees only, never Old Balance (Previous Due) or Exam/Optional charges
-      const oldBalance = showOldBalance ? cashBd.previousDueRemaining : 0;
-
+      const oldBalance = showOldBalance ? bd.previousDueRemaining : 0;
       const studentDiscounts = discounts.filter(
         (d) => d.studentId === student.id && d.status === 'Approved'
       );
-      const specificDiscByMonth = new Map<AcademicMonth, number>();
-      let multiMonthDiscountPool = 0;
-      for (const d of studentDiscounts) {
-        if (ACADEMIC_MONTHS.includes(d.month as AcademicMonth)) {
-          const m = d.month as AcademicMonth;
-          specificDiscByMonth.set(m, (specificDiscByMonth.get(m) || 0) + Math.max(0, d.amount));
-        } else {
-          multiMonthDiscountPool += Math.max(0, d.amount);
-        }
-      }
 
       const dueMonths: ComputedStudentRow['dueMonths'] = [];
       let grossMonthlySum = 0;
       let discountAppliedToDue = 0;
       const optionalMap = new Map<string, number>();
 
-      const monthCells = cashBd.months.map((m) => {
+      const monthCells = bd.months.map((m) => {
         const isMonthTicked = activeMonthSet.has(m.month);
         const isPaidByCash = m.isPaid;
 
-        const effectiveOptionalItems = includeOptionalFee ? m.optionalItems : [];
-        const effectiveOptionalSum = includeOptionalFee ? m.optionalAmount : 0;
+        const effectiveOptionalItems = filterSnap.includeOptionalFee ? m.optionalItems : [];
+        const effectiveOptionalSum = filterSnap.includeOptionalFee ? m.optionalAmount : 0;
 
-        // Remaining charge on this month after cash paid
-        const cashRem = includeOptionalFee ? m.balance : m.balanceWithoutOptional;
-        const grossTuitionUnpaid = Math.max(
-          0,
-          m.tuitionAmount - Math.min(m.tuitionAmount, m.paidAmount)
-        );
+        const netTuition = Math.max(0, m.tuitionAmount - m.discountApplied);
+        const paidTowardTuition = Math.min(netTuition, m.paidAmount);
+        const grossTuitionUnpaid = Math.max(0, m.tuitionAmount - paidTowardTuition);
+        const discAppliedHere = Math.min(grossTuitionUnpaid, m.discountApplied);
 
-        let netCellDue = 0;
+        const netCellDue =
+          !isPaidByCash && isMonthTicked
+            ? Math.max(0, filterSnap.includeOptionalFee ? m.balance : m.balanceWithoutOptional)
+            : 0;
+
         if (!isPaidByCash && isMonthTicked) {
-          const specificCap = Math.min(grossTuitionUnpaid, specificDiscByMonth.get(m.month) || 0);
-          const remTuitionAfterSpecific = Math.max(0, grossTuitionUnpaid - specificCap);
-          const poolDisc = Math.min(remTuitionAfterSpecific, multiMonthDiscountPool);
-          multiMonthDiscountPool = Math.max(0, multiMonthDiscountPool - poolDisc);
-          const discAppliedHere = specificCap + poolDisc;
           discountAppliedToDue += discAppliedHere;
-          netCellDue = Math.max(0, cashRem - discAppliedHere);
-
           dueMonths.push({
             month: m.month,
             shortMonth: getShortMonthOnly(m.month),
@@ -227,7 +243,7 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
       const discountReasonNote =
         discountAppliedToDue > 0 && dueMonths.length > 0
           ? studentDiscounts.length === 1
-            ? `${studentDiscounts[0].concessionType} (${dueMonths.length} months)`
+            ? `${studentDiscounts[0].concessionType} (${dueMonths.length} month${dueMonths.length === 1 ? '' : 's'})`
             : `Rs.${Math.round(discountAppliedToDue / dueMonths.length)} per month * ${dueMonths.length} months`
           : '';
 
@@ -246,24 +262,65 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
         totalDue,
       };
     });
-  }, [
-    scopedSummaries,
-    tickedMonths,
-    includeBalanceCol,
-    formatMode,
-    includeOptionalFee,
-    feeDemands,
-    feeStructure,
-    feeItems,
-    feeFrequencies,
-    discounts,
-  ]);
+  };
 
-  // Keep selected student IDs defaulted to all rows with totalDue > 0 when list loads/changes
+  // Compute pending fee matrix & slip particulars per student from appliedFilter
+  const studentRows: ComputedStudentRow[] = useMemo(
+    () => computeRowsForFilter(appliedFilter),
+    [
+      feeSummaries,
+      appliedFilter,
+      feeDemands,
+      feeStructure,
+      feeItems,
+      feeFrequencies,
+      discounts,
+    ]
+  );
+
+  // Sync default selected student IDs whenever underlying data loads cleanly (before first FILTER or data refresh)
   useEffect(() => {
     const pendingIds = studentRows.filter((r) => r.totalDue > 0).map((r) => r.summary.student.id);
-    setSelectedStudentIds(pendingIds.length > 0 ? pendingIds : studentRows.map((r) => r.summary.student.id));
-  }, [scopedSummaries.length, appliedFilter]);
+    setSelectedStudentIds(pendingIds);
+  }, [feeSummaries.length, appliedFilter]);
+
+  const applyFilterAndGenerate = () => {
+    const nextFilter = {
+      formatMode,
+      selectedSession,
+      selectedClass,
+      selectedSection,
+      includeOptionalFee,
+      slipText,
+      slipDate,
+      includeBalanceCol,
+      tickedMonths: [...tickedMonths],
+      rteFilter,
+      nonce: Date.now(),
+    };
+    const nextRows = computeRowsForFilter(nextFilter);
+    const pendingIds = nextRows.filter((r) => r.totalDue > 0).map((r) => r.summary.student.id);
+
+    setAppliedFilter(nextFilter);
+    setSelectedStudentIds(pendingIds);
+    setShowSlipsPreview(true);
+
+    const monthSummary =
+      nextFilter.tickedMonths.length === ACADEMIC_MONTHS.length
+        ? 'All 12 Months'
+        : nextFilter.tickedMonths.length === 0
+        ? (nextFilter.includeBalanceCol ? 'Old Balance Only' : 'No Months Selected')
+        : nextFilter.tickedMonths.map(getShortMonthOnly).join(', ');
+    setFilterNotice(
+      pendingIds.length > 0
+        ? `Generated ${pendingIds.length} Demand Slip${pendingIds.length === 1 ? '' : 's'} for ${nextFilter.selectedClass} (${nextFilter.selectedSection}) · ${monthSummary}.`
+        : `No pending fee dues found for ${nextFilter.selectedClass} (${nextFilter.selectedSection}) · ${monthSummary}. Tick any student manually below if needed.`
+    );
+
+    window.setTimeout(() => {
+      slipsPreviewAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  };
 
   const allRowsSelected =
     studentRows.length > 0 &&
@@ -290,13 +347,13 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
 
   // Paginate into 4 slips per A4 page (2x2 grid) for Format 1 / Demand without Old Balance, or 2 per page for Format 2
   const slipPages = useMemo(() => {
-    const perPage = formatMode === 'format2' ? 2 : 4;
+    const perPage = appliedFilter.formatMode === 'format2' ? 2 : 4;
     const chunks: ComputedStudentRow[][] = [];
     for (let i = 0; i < selectedSlipRows.length; i += perPage) {
       chunks.push(selectedSlipRows.slice(i, i + perPage));
     }
     return chunks;
-  }, [selectedSlipRows, formatMode]);
+  }, [selectedSlipRows, appliedFilter.formatMode]);
 
   const handleMakeSlips = () => {
     setShowSlipsPreview(true);
@@ -307,7 +364,7 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
 
   return (
     <div className="space-y-5">
-      {/* TOP FILTER PANEL (matching reportFeePendingdDemand layout) */}
+      {/* TOP FILTER PANEL */}
       <div className="no-print bg-white border border-slate-300 rounded-lg overflow-hidden">
         {/* Row 1: Format Radios | Session / Class / Section | Optional Fee */}
         <div className="grid grid-cols-1 lg:grid-cols-12 border-b border-slate-200">
@@ -351,7 +408,9 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
               className="px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
               aria-label="Academic Session"
             >
-              <option value={settings?.session || '2026-2027'}>{settings?.session || '2026-2027'}</option>
+              {sessionOptions.map((sess) => (
+                <option key={sess} value={sess}>{sess}</option>
+              ))}
             </select>
 
             <select
@@ -434,7 +493,7 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
           </div>
         </div>
 
-        {/* Row 3: Tickable Month Row + All / RTE / Non RTE + FILTER button */}
+        {/* Row 3: Tickable Month Row + All / RTE / Non RTE + FILTER & GENERATE button */}
         <div className="grid grid-cols-1 lg:grid-cols-12 items-center">
           <div className="lg:col-span-8 px-3 py-2.5 border-b lg:border-b-0 lg:border-r border-slate-200">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-800">
@@ -472,9 +531,26 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
                   </label>
                 );
               })}
+
+              <span className="inline-flex items-center gap-1.5 ml-auto">
+                <button
+                  type="button"
+                  onClick={selectMonthsUpToCurrent}
+                  className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold cursor-pointer"
+                >
+                  Up to Current
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTickedMonths([])}
+                  className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold cursor-pointer"
+                >
+                  Clear Months
+                </button>
+              </span>
             </div>
             <div className="mt-1 text-[11px] text-emerald-700">
-              Note: Months already paid by any student show as <span className="font-mono">--</span> and are automatically hidden from that student&apos;s Demand Slip.
+              Select Month(s), Class, Section &amp; Options, then click <strong>FILTER</strong> to update the list and immediately generate printable Demand Slips. Paid months show <span className="font-mono">--</span>.
             </div>
           </div>
 
@@ -511,19 +587,39 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
             </label>
           </div>
 
-          <div className="lg:col-span-2 px-3 py-2.5">
+          <div className="lg:col-span-2 px-3 py-2.5 space-y-1">
             <button
               type="button"
-              onClick={applyFilter}
-              className="w-full py-2 px-4 rounded bg-[#dc2626] hover:bg-[#b91c1c] text-white text-xs font-bold uppercase tracking-wider cursor-pointer"
+              onClick={applyFilterAndGenerate}
+              className="w-full py-2 px-3 rounded bg-[#dc2626] hover:bg-[#b91c1c] text-white text-xs font-bold uppercase tracking-wider cursor-pointer shadow-xs"
             >
-              FILTER
+              FILTER &amp; GENERATE
             </button>
+            {hasPendingDraftChanges && (
+              <div className="text-[10px] text-center font-semibold text-amber-700">
+                Click Filter to apply changes
+              </div>
+            )}
           </div>
         </div>
       </div>
 
-      {/* STUDENT MONTHLY FEE PENDING MATRIX TABLE (matching Attachment 4) */}
+      {filterNotice && (
+        <div className="no-print px-4 py-2.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-900 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+          <span>{filterNotice}</span>
+          {selectedSlipRows.length > 0 && (
+            <button
+              type="button"
+              onClick={() => slipsPreviewAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+              className="text-emerald-800 underline hover:text-emerald-950 font-bold cursor-pointer"
+            >
+              Jump to Generated Slips ↓
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* STUDENT MONTHLY FEE PENDING MATRIX TABLE */}
       <div className="no-print bg-white border border-slate-300 rounded-lg overflow-hidden">
         <div className="px-4 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50">
           <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
@@ -536,7 +632,8 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
             <span>Select All ({selectedStudentIds.length} / {studentRows.length} Selected)</span>
           </label>
           <div className="text-[11px] text-slate-500">
-            Session {selectedSession} · Class {appliedFilter.selectedClass} ({appliedFilter.selectedSection})
+            Session {appliedFilter.selectedSession} · Class {appliedFilter.selectedClass} ({appliedFilter.selectedSection}) ·{' '}
+            {appliedFilter.tickedMonths.length} Month(s)
           </div>
         </div>
 
@@ -574,10 +671,10 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
                         row.oldBalance > 0 ? 'text-[#dc2626]' : 'text-[#16a34a]'
                       }`}
                     >
-                      {includeBalanceCol && formatMode !== 'without-old-balance' ? row.oldBalance : '—'}
+                      {appliedFilter.includeBalanceCol && appliedFilter.formatMode !== 'without-old-balance' ? row.oldBalance : '—'}
                     </td>
                     {row.monthCells.map((cell) => {
-                      const monthTicked = tickedMonths.includes(cell.month);
+                      const monthTicked = appliedFilter.tickedMonths.includes(cell.month);
                       if (!monthTicked || cell.isPaidByCash) {
                         return (
                           <td
@@ -643,7 +740,7 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
           </table>
         </div>
 
-        {/* Bottom Action Row matching Attachment 4 */}
+        {/* Bottom Action Row */}
         <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-4">
             <label className="flex items-center gap-2 text-xs font-semibold text-slate-800">
@@ -662,7 +759,7 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
 
           <PrintToolbar
             targetRef={slipsContainerRef}
-            filename={`Pending_Fee_Demand_${appliedFilter.selectedClass}_${slipDate}`}
+            filename={`Pending_Fee_Demand_${appliedFilter.selectedClass}_${appliedFilter.slipDate}`}
             format="a4"
             disabled={selectedSlipRows.length === 0}
             printLabel={`Print A4 Slips (${selectedSlipRows.length})`}
@@ -685,7 +782,7 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
               >
                 <div
                   className={`grid gap-4 ${
-                    formatMode === 'format2'
+                    appliedFilter.formatMode === 'format2'
                       ? 'grid-cols-1'
                       : 'grid-cols-1 md:grid-cols-2'
                   }`}
@@ -702,7 +799,7 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
                       <div
                         key={st.id}
                         className={`border-[1.5px] border-black bg-white flex flex-col justify-between text-black ${
-                          formatMode === 'format2' ? 'min-h-[380px]' : 'min-h-[470px]'
+                          appliedFilter.formatMode === 'format2' ? 'min-h-[380px]' : 'min-h-[470px]'
                         }`}
                       >
                         <div>
@@ -764,7 +861,7 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
                               </div>
                               <div className="flex gap-1">
                                 <span className="font-bold w-10 shrink-0">Date:</span>
-                                <span className="font-mono">{formatDateIN(slipDate)}</span>
+                                <span className="font-mono">{formatDateIN(appliedFilter.slipDate)}</span>
                               </div>
                             </div>
                           </div>
@@ -785,8 +882,8 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
                               </tr>
                             </thead>
                             <tbody>
-                              {includeBalanceCol &&
-                                formatMode !== 'without-old-balance' &&
+                              {appliedFilter.includeBalanceCol &&
+                                appliedFilter.formatMode !== 'without-old-balance' &&
                                 row.oldBalance > 0 && (
                                   <tr className="border-b border-black">
                                     <td className="py-0.5 px-2 text-center border-r border-black">
@@ -831,7 +928,7 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
                                 </tr>
                               )}
 
-                              {formatMode === 'format2' && row.summary.lastPaymentDate && (
+                              {appliedFilter.formatMode === 'format2' && row.summary.lastPaymentDate && (
                                 <tr className="border-b border-black text-[10px] text-slate-600">
                                   <td colSpan={2} className="py-0.5 px-2 text-center">
                                     Last Paid: {formatINR(row.summary.lastPaymentAmount)} on{' '}
@@ -858,7 +955,7 @@ export const DemandSlipsView: React.FC<DemandSlipsViewProps> = ({ data }) => {
 
                           {/* Light Blue Reminder Box */}
                           <div className="bg-[#bfdbfe] px-2 py-1.5 text-xs font-medium text-black border-b border-black leading-snug">
-                            {slipText || 'Kindly pay the fee before 15th of this month'}
+                            {appliedFilter.slipText || 'Kindly pay the fee before 15th of this month'}
                           </div>
                         </div>
 

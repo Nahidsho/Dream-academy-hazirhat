@@ -400,6 +400,8 @@ export interface FeeLedgerEntry {
   description: string;
 }
 
+export type DiscountMode = 'fixed' | 'percentage';
+
 export interface DiscountRecord {
   id: string;
   studentId: string;
@@ -407,6 +409,9 @@ export interface DiscountRecord {
   className: string;
   month: AcademicMonth | 'All Months' | 'Annual';
   concessionType: string;
+  discountMode?: DiscountMode;
+  discountValue?: number;
+  perMonthAmount?: number;
   amount: number;
   approvedBy: string;
   status: 'Approved' | 'Pending' | 'Rejected';
@@ -577,10 +582,28 @@ export interface CertificateRecord {
   leavingReason?: string;
 }
 
+export interface AcademicSessionRecord {
+  id: string;
+  name: string;
+  startDate?: string;
+  endDate?: string;
+  status: 'Active' | 'Archived' | 'Upcoming';
+  termStructure?: 'Annual' | '2 Semesters' | '3 Terms' | '4 Quarters';
+  remarks?: string;
+  isDefault?: boolean;
+}
+
 export interface SchoolSettings {
   schoolName: string;
   address: string;
   session: string;
+  sessionStartDate?: string;
+  sessionEndDate?: string;
+  sessionsList?: AcademicSessionRecord[];
+  sessionTermStructure?: 'Annual' | '2 Semesters' | '3 Terms' | '4 Quarters';
+  autoCarryForwardFee?: boolean;
+  lockCompletedSessions?: boolean;
+  erpVersion?: string;
   phone: string;
   smsSenderNumber?: string;
   upiId?: string;
@@ -599,6 +622,7 @@ export interface SchoolSettings {
   smallTitleImage?: string;
   appIconImage?: string;
   whatsappApi?: WhatsAppApiConfig;
+  demoDataActive?: boolean;
   lastSyncAt: string;
 }
 

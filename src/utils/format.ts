@@ -103,7 +103,7 @@ export function toCsv(rows: Record<string, unknown>[]): string {
 
 export function getClassNames(data?: Partial<ErpDatabase> | null): string[] {
   const classes = data?.Classes;
-  if (classes && classes.length > 0) {
+  if (Array.isArray(classes)) {
     return [...classes].sort((a, b) => a.order - b.order).map((c) => c.name);
   }
   return [...SCHOOL_CLASSES];

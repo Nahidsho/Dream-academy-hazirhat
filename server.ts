@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express from 'express';
@@ -43,6 +44,7 @@ import {
   generateFeeReceiptPdfBuffer,
   verifyReceiptPdfToken,
 } from './server/receiptPdf.ts';
+import { seedClassWiseDemoData } from './server/seedData.ts';
 import {
   DEFAULT_PLATFORM_DOMAIN,
   assignSchoolSubdomain,
@@ -69,6 +71,7 @@ import {
   type AuthUserPublic,
   type BillingCycle,
   type ErpDatabase,
+  type FeeFrequencyRecord,
   type FeePaymentLinkRecord,
   type IndianGatewayId,
   type OnlinePaymentOrderRecord,
@@ -5720,6 +5723,158 @@ async function startServer() {
     res.json({ state: scopeDatabaseForUser(db, req.authUser!) });
   });
 
+  // Fee Ledger Matrix save endpoint (matching user's Fee Item & Fee Main Ledger Item List UI)
+  app.post('/api/fee-ledger-matrix/save', requireAuth, requirePermission('settings', 'fees_collect'), (req: AuthedRequest, res) => {
+    const { feeItemName, frequencyName, applicableMonths, amount } = req.body as {
+      feeItemName?: string;
+      frequencyName?: string;
+      applicableMonths?: AcademicMonth[];
+      amount?: number;
+    };
+    const name = String(feeItemName || '').trim();
+    if (!name) {
+      res.status(400).json({ error: 'Fee Item Name is required.' });
+      return;
+    }
+    const freqTitle = String(frequencyName || 'Annual').trim();
+    const validMonths: AcademicMonth[] = Array.isArray(applicableMonths)
+      ? (applicableMonths.filter((m) => ACADEMIC_MONTHS_LIST.includes(m as AcademicMonth)) as AcademicMonth[])
+      : (['April 2026'] as AcademicMonth[]);
+
+    const db = loadDatabase();
+    ensureSetupCatalogs(db);
+
+    // 1. Find or create Fee Head
+    let head = (db.FeeHeads || []).find((h) => h.name.toLowerCase() === name.toLowerCase());
+    if (!head) {
+      const code = name.slice(0, 3).toUpperCase();
+      head = {
+        id: generateId('FH'),
+        name,
+        code,
+        description: `${name} ledger item`,
+        active: true,
+      };
+      if (!Array.isArray(db.FeeHeads)) db.FeeHeads = [];
+      db.FeeHeads.push(head);
+    }
+
+    // 2. Find or create / update Frequency for this item
+    let freq = (db.FeeFrequencies || []).find((f) => f.name.toLowerCase() === freqTitle.toLowerCase());
+    if (freq) {
+      freq.applicableMonths = validMonths;
+      freq.monthsPerYear = Math.max(1, validMonths.length);
+    } else {
+      const newFreq: FeeFrequencyRecord = {
+        id: generateId('FRQ'),
+        name: freqTitle,
+        monthsPerYear: Math.max(1, validMonths.length),
+        applicableMonths: validMonths,
+        description: `${freqTitle} billing cycle`,
+        active: true,
+      };
+      if (!Array.isArray(db.FeeFrequencies)) db.FeeFrequencies = [];
+      db.FeeFrequencies.push(newFreq);
+      freq = newFreq;
+    }
+
+    // 3. Link FeeItems for this head
+    let items = (db.FeeItems || []).filter((fi) => fi.feeHeadId === head!.id);
+    if (items.length === 0) {
+      const newItem = {
+        id: `FI-${head.id}-ALL`,
+        className: 'All',
+        feeHeadId: head.id,
+        feeHeadName: head.name,
+        frequencyId: freq.id,
+        frequencyName: freq.name,
+        amount: Number(amount) || 0,
+        active: true,
+      };
+      if (!Array.isArray(db.FeeItems)) db.FeeItems = [];
+      db.FeeItems.push(newItem);
+    } else {
+      items.forEach((fi) => {
+        fi.feeHeadName = head!.name;
+        fi.frequencyId = freq!.id;
+        fi.frequencyName = freq!.name;
+        if (Number.isFinite(amount) && Number(amount) >= 0) {
+          fi.amount = Number(amount);
+        }
+      });
+    }
+
+    appendAudit(db, req.authUser!.id, req.authUser!.role, 'SAVE_FEE_LEDGER_MATRIX', 'FeeItems', `Saved fee ledger matrix for ${head.name} (${freq.name})`);
+    saveDatabase(db);
+    res.json({ success: true, state: scopeDatabaseForUser(db, req.authUser!) });
+  });
+
+  // Toggle month directly for a fee item in the matrix table
+  app.post('/api/fee-ledger-matrix/toggle-month', requireAuth, requirePermission('settings', 'fees_collect'), (req: AuthedRequest, res) => {
+    const { feeHeadId, month, enabled } = req.body as {
+      feeHeadId?: string;
+      month?: AcademicMonth;
+      enabled?: boolean;
+    };
+    if (!feeHeadId || !month || !ACADEMIC_MONTHS_LIST.includes(month)) {
+      res.status(400).json({ error: 'Valid feeHeadId and month are required.' });
+      return;
+    }
+    const db = loadDatabase();
+    ensureSetupCatalogs(db);
+
+    const head = (db.FeeHeads || []).find((h) => h.id === feeHeadId);
+    if (!head) {
+      res.status(404).json({ error: 'Fee item not found.' });
+      return;
+    }
+
+    // Find the item's frequency
+    const item = (db.FeeItems || []).find((fi) => fi.feeHeadId === head.id);
+    let freq = item ? (db.FeeFrequencies || []).find((f) => f.id === item.frequencyId) : undefined;
+
+    if (!freq) {
+      const newFreq: FeeFrequencyRecord = {
+        id: generateId('FRQ'),
+        name: `${head.name} Frequency`,
+        monthsPerYear: enabled ? 1 : 0,
+        applicableMonths: enabled ? [month] : [],
+        description: `Custom frequency for ${head.name}`,
+        active: true,
+      };
+      if (!Array.isArray(db.FeeFrequencies)) db.FeeFrequencies = [];
+      db.FeeFrequencies.push(newFreq);
+      if (!item) {
+        if (!Array.isArray(db.FeeItems)) db.FeeItems = [];
+        db.FeeItems.push({
+          id: `FI-${head.id}-ALL`,
+          className: 'All',
+          feeHeadId: head.id,
+          feeHeadName: head.name,
+          frequencyId: newFreq.id,
+          frequencyName: newFreq.name,
+          amount: 0,
+          active: true,
+        });
+      } else {
+        item.frequencyId = newFreq.id;
+        item.frequencyName = newFreq.name;
+      }
+    } else {
+      const exists = freq.applicableMonths.includes(month);
+      if (enabled && !exists) {
+        freq.applicableMonths.push(month);
+      } else if (!enabled && exists) {
+        freq.applicableMonths = freq.applicableMonths.filter((m) => m !== month);
+      }
+      freq.applicableMonths = ACADEMIC_MONTHS_LIST.filter((m) => freq!.applicableMonths.includes(m));
+      freq.monthsPerYear = Math.max(1, freq.applicableMonths.length);
+    }
+
+    saveDatabase(db);
+    res.json({ success: true, state: scopeDatabaseForUser(db, req.authUser!) });
+  });
+
   // Fee Items CRUD
   app.post('/api/fee-items', requireAuth, requirePermission('settings', 'fees_collect'), (req: AuthedRequest, res) => {
     const { className, feeHeadId, frequencyId, amount } = req.body as {
@@ -5911,10 +6066,96 @@ async function startServer() {
       }
     }
 
+    if (body.sessionStartDate !== undefined) db.Settings.sessionStartDate = String(body.sessionStartDate).trim();
+    if (body.sessionEndDate !== undefined) db.Settings.sessionEndDate = String(body.sessionEndDate).trim();
+    if (body.sessionsList !== undefined && Array.isArray(body.sessionsList)) db.Settings.sessionsList = body.sessionsList as any;
+    if (body.sessionTermStructure !== undefined) db.Settings.sessionTermStructure = String(body.sessionTermStructure) as any;
+    if (body.autoCarryForwardFee !== undefined) db.Settings.autoCarryForwardFee = Boolean(body.autoCarryForwardFee);
+    if (body.lockCompletedSessions !== undefined) db.Settings.lockCompletedSessions = Boolean(body.lockCompletedSessions);
+    if (body.erpVersion !== undefined) db.Settings.erpVersion = String(body.erpVersion).trim();
+
     appendAudit(db, req.authUser!.id, req.authUser!.role, 'UPDATE_SETTINGS', 'Settings', 'Updated school settings.');
     saveDatabase(db);
     syncSchoolSettingsToRegistry(req.authUser?.schoolId || DEFAULT_SCHOOL_ID, db.Settings);
     res.json({ state: scopeDatabaseForUser(db, req.authUser!) });
+  });
+
+  // Switch Academic Session
+  app.post('/api/settings/session/switch', requireAuth, requirePermission('settings'), (req: AuthedRequest, res) => {
+    const db = loadDatabase();
+    const body = req.body as { session?: string };
+    const targetSession = String(body.session || '').trim();
+    if (!targetSession) {
+      res.status(400).json({ error: 'Session identifier is required.' });
+      return;
+    }
+
+    db.Settings.session = targetSession;
+    if (db.Settings.sessionsList && Array.isArray(db.Settings.sessionsList)) {
+      db.Settings.sessionsList = db.Settings.sessionsList.map((s) => ({
+        ...s,
+        status: s.name === targetSession || s.id === targetSession ? 'Active' : s.status === 'Active' ? 'Archived' : s.status,
+      }));
+    }
+    appendAudit(db, req.authUser!.id, req.authUser!.role, 'SWITCH_SESSION', 'Settings', `Switched active academic session to ${targetSession}.`);
+    saveDatabase(db);
+    syncSchoolSettingsToRegistry(req.authUser?.schoolId || DEFAULT_SCHOOL_ID, db.Settings);
+    res.json({ message: `Active session switched to ${targetSession}`, state: scopeDatabaseForUser(db, req.authUser!) });
+  });
+
+  // Create or Update Academic Session
+  app.post('/api/settings/session/create', requireAuth, requirePermission('settings'), (req: AuthedRequest, res) => {
+    const db = loadDatabase();
+    const body = req.body as {
+      name?: string;
+      startDate?: string;
+      endDate?: string;
+      termStructure?: string;
+      setAsActive?: boolean;
+    };
+    const name = String(body.name || '').trim();
+    if (!name) {
+      res.status(400).json({ error: 'Session title is required (e.g. 2027–2028).' });
+      return;
+    }
+
+    if (!db.Settings.sessionsList || !Array.isArray(db.Settings.sessionsList)) {
+      db.Settings.sessionsList = [
+        { id: '2025-2026', name: '2025–2026', startDate: '2025-04-01', endDate: '2026-03-31', status: 'Archived', termStructure: 'Annual' },
+        { id: '2026-2027', name: '2026–2027', startDate: '2026-04-01', endDate: '2027-03-31', status: 'Active', termStructure: 'Annual', isDefault: true },
+      ];
+    }
+
+    const existingIndex = db.Settings.sessionsList.findIndex((s) => s.name === name || s.id === name);
+    const newSessionRecord = {
+      id: name.replace(/\s+/g, '-'),
+      name,
+      startDate: String(body.startDate || `${name.slice(0, 4)}-04-01`),
+      endDate: String(body.endDate || `${Number(name.slice(0, 4)) + 1}-03-31`),
+      termStructure: (body.termStructure as any) || 'Annual',
+      status: (body.setAsActive ? 'Active' : 'Upcoming') as 'Active' | 'Archived' | 'Upcoming',
+    };
+
+    if (body.setAsActive) {
+      db.Settings.session = name;
+      db.Settings.sessionStartDate = newSessionRecord.startDate;
+      db.Settings.sessionEndDate = newSessionRecord.endDate;
+      db.Settings.sessionsList = db.Settings.sessionsList.map((s) => ({
+        ...s,
+        status: s.status === 'Active' ? 'Archived' : s.status,
+      }));
+    }
+
+    if (existingIndex >= 0) {
+      db.Settings.sessionsList[existingIndex] = newSessionRecord;
+    } else {
+      db.Settings.sessionsList.push(newSessionRecord);
+    }
+
+    appendAudit(db, req.authUser!.id, req.authUser!.role, 'CREATE_SESSION', 'Settings', `Configured academic session ${name}.`);
+    saveDatabase(db);
+    syncSchoolSettingsToRegistry(req.authUser?.schoolId || DEFAULT_SCHOOL_ID, db.Settings);
+    res.json({ message: `Academic session ${name} saved.`, state: scopeDatabaseForUser(db, req.authUser!) });
   });
 
   app.put('/api/settings/app-icon', requireAuth, requirePermission('settings'), (req: AuthedRequest, res) => {
@@ -7940,20 +8181,11 @@ async function startServer() {
     const perClassRequested = Math.max(1, Math.min(15, Number(body.studentsPerClass) || 3));
 
     const db = loadDatabase();
-    const orderedClasses =
-      db.Classes && db.Classes.length > 0
-        ? [...db.Classes].sort((a, b) => a.order - b.order).map((c) => c.name)
-        : ['Nursery', 'LKG', 'UKG', 'Class I', 'Class II', 'Class III', 'Class IV', 'Class V', 'Class VI', 'Class VII', 'Class VIII'];
-
-    const targetClasses =
-      mode === 'single_class' && body.className && body.className.trim()
-        ? [body.className.trim()]
-        : orderedClasses;
 
     // Respect SaaS plan student capacity
     const subMeta = req.authUser?.schoolId ? getSchoolSubscriptionMeta(req.authUser.schoolId) : null;
     const currentActiveStudents = db.Students.filter((s) => s.status === 'Active').length;
-    let remainingSlots = subMeta ? Math.max(0, subMeta.maxStudents - currentActiveStudents) : 10000;
+    const remainingSlots = subMeta ? Math.max(0, subMeta.maxStudents - currentActiveStudents) : 10000;
     if (remainingSlots <= 0) {
       res.status(403).json({
         error: `Student limit (${subMeta?.maxStudents}) reached for your current SaaS plan. Upgrade plan to add more demo students.`,
@@ -7961,280 +8193,13 @@ async function startServer() {
       return;
     }
 
-    // Ensure sample teachers exist if empty
-    if (db.Teachers.length === 0) {
-      const baseTeachers = [
-        {
-          id: generateId('TCH'),
-          staffCode: 'TCH-001',
-          name: 'M. H. Choudhury',
-          designation: 'Principal & Senior Teacher',
-          qualification: 'M.Sc., B.Ed.',
-          subjectSpecialty: 'Mathematics',
-          assignedClass: orderedClasses[orderedClasses.length - 1] || 'Class VIII',
-          mobile: '9864078312',
-          email: 'principal@dreamacademyhazirhat.edu.in',
-          joiningDate: '2026-01-10',
-          basicSalary: 25000,
-          allowances: 2000,
-          bankAccount: 'SBI-38920192831',
-          status: 'Active' as const,
-        },
-        {
-          id: generateId('TCH'),
-          staffCode: 'TCH-002',
-          name: 'Sultana Parbin',
-          designation: 'Assistant Teacher',
-          qualification: 'M.A., D.El.Ed.',
-          subjectSpecialty: 'English & Assamese',
-          assignedClass: orderedClasses[Math.max(0, orderedClasses.length - 2)] || 'Class VII',
-          mobile: '9508033106',
-          email: 'sultana@dreamacademyhazirhat.edu.in',
-          joiningDate: '2026-02-01',
-          basicSalary: 16000,
-          allowances: 1000,
-          bankAccount: 'UBI-59820192832',
-          status: 'Active' as const,
-        },
-        {
-          id: generateId('TCH'),
-          staffCode: 'TCH-003',
-          name: 'Anisur Rahman',
-          designation: 'Primary Teacher',
-          qualification: 'B.A., D.El.Ed.',
-          subjectSpecialty: 'General Science & EVS',
-          assignedClass: orderedClasses[0] || 'Nursery',
-          mobile: '9706541209',
-          email: 'anisur@dreamacademyhazirhat.edu.in',
-          joiningDate: '2026-02-15',
-          basicSalary: 14500,
-          allowances: 800,
-          bankAccount: 'SBI-44109283112',
-          status: 'Active' as const,
-        },
-      ];
-      db.Teachers.push(...baseTeachers);
-    }
-
-    const boyNames = [
-      ['NURSHAHID ISLAM', 'ROFIKUL ISLAM', 'AMINA BEGUM'],
-      ['MIZANUR ALOM', 'JOYNAL ABEDIN', 'RAHIMA KHATUN'],
-      ['MD EMRAN HUSSAIN', 'TALEB ALI', 'JAHANARA BEGUM'],
-      ['RAFIQUL HOQUE', 'ABDUL KADER', 'HALIMA BEGUM'],
-      ['ARIFUL ISLAM', 'MOZAMMEL HOQUE', 'SAHIDA KHATUN'],
-      ['TANVIR AHMED', 'ZAKIR HUSSAIN', 'NAZMA BEGUM'],
-      ['SAHIDUL ISLAM', 'HASEN ALI', 'MOMOTAJ BEGUM'],
-      ['RIYAZ UDDIN', 'SHAH ALOM', 'FARIDA KHATUN'],
-      ['TOUFIK AHMED', 'ISMAIL HOQUE', 'RUKSANA BEGUM'],
-      ['FARHAN ALI', 'KAMRUL ISLAM', 'HASINA BEGUM'],
-    ] as const;
-
-    const girlNames = [
-      ['SHEIKH JENIFA WAHIDA', 'IRSHAD HUSSAIN SHEIKH', 'NASIMA BEGUM'],
-      ['TASLIMA KHATUN', 'NURUL ISLAM', 'ROKEYA BEGUM'],
-      ['NAFISA BEGUM', 'SAFIQUL ALOM', 'ANOWARA KHATUN'],
-      ['SUMIYA AKHTAR', 'ASHRAFUL HOQUE', 'REHANA BEGUM'],
-      ['AYESHA SIDDIKA', 'MIZANUR RAHMAN', 'SALMA KHATUN'],
-      ['TANIA PARVIN', 'FIROZ AHMED', 'SHAMIMA BEGUM'],
-      ['FARZANA YESMIN', 'MAJIBUR RAHMAN', 'ASMA KHATUN'],
-      ['SABINA YASMIN', 'KHALILUR RAHMAN', 'MONOWARA BEGUM'],
-    ] as const;
-
-    const localities = [
-      'Khopati Part-II, Hazirhat',
-      'Hazirhat South',
-      'Khopati Part-I',
-      'Mankachar Road, Hazirhat',
-      'Fulerchar Bazar',
-      'Sukhchar Chariali',
-    ];
-
-    let maxAdmNum = db.Students.reduce((max, s) => {
-      const n = Number(String(s.admissionNo || '').replace(/\D/g, ''));
-      return Number.isFinite(n) && n > max ? n : max;
-    }, 0);
-
-    let maxReceiptNum = db.FeeCollection.reduce((max, c) => {
-      const m = /(\d+)$/.exec(c.receiptNo);
-      const n = m ? Number(m[1]) : 1000;
-      return n > max ? n : max;
-    }, 1000);
-
-    const todayStr = new Date().toISOString().slice(0, 10);
-    let seededStudentsCount = 0;
-    const seededClasses: string[] = [];
-    let nameCounter = db.Students.length;
-
-    const defaultTuitionForClass = (clsName: string, clsIndex: number): number => {
-      const lower = clsName.toLowerCase();
-      if (/nursery|lkg|ukg|kg|prep/.test(lower)) return 400;
-      if (/class i$|class ii$|class 1$|class 2$/.test(lower)) return 450;
-      if (/class iii|class iv|class v|class 3|class 4|class 5/.test(lower)) return 500;
-      if (/class vi|class vii|class 6|class 7/.test(lower)) return 550;
-      if (/class viii|class ix|class x|class 8|class 9|class 10/.test(lower)) return 600;
-      return 400 + Math.min(4, Math.floor(clsIndex / 2)) * 50;
-    };
-
-    for (const clsName of targetClasses) {
-      if (remainingSlots <= 0) break;
-      const clsIdx = Math.max(0, orderedClasses.indexOf(clsName));
-      const countForClass = Math.min(perClassRequested, remainingSlots);
-      if (countForClass <= 0) break;
-
-      // Ensure FeeStructure entry exists with positive monthly tuition fee
-      let fsRow = db.FeeStructure.find((f) => f.className === clsName);
-      if (!fsRow) {
-        fsRow = {
-          id: generateId('FS'),
-          className: clsName,
-          tuitionFee: defaultTuitionForClass(clsName, clsIdx),
-          admissionFee: 500,
-          examFee: 200,
-          computerLibraryFee: 0,
-          otherCharges: 0,
-        };
-        db.FeeStructure.push(fsRow);
-      } else if (fsRow.tuitionFee <= 0) {
-        fsRow.tuitionFee = defaultTuitionForClass(clsName, clsIdx);
-        if (fsRow.examFee <= 0) fsRow.examFee = 200;
-      }
-
-      const classSections = (db.Sections || []).filter((sec) => sec.className === clsName).map((sec) => sec.name);
-      const secPool = classSections.length > 0 ? classSections : ['A'];
-      const currentMaxRoll = db.Students.filter((s) => s.className === clsName).reduce(
-        (m, s) => Math.max(m, s.rollNo || 0),
-        0
-      );
-
-      const birthYear = Math.min(2023, Math.max(2011, 2022 - clsIdx));
-      let firstStudentInClass: (typeof db.Students)[number] | null = null;
-
-      for (let i = 0; i < countForClass; i++) {
-        maxAdmNum += 1;
-        nameCounter += 1;
-        const isFemale = i % 2 === 1;
-        const tuple = isFemale
-          ? girlNames[(nameCounter + i) % girlNames.length]
-          : boyNames[(nameCounter + i) % boyNames.length];
-
-        const section = secPool[i % secPool.length];
-        const rollNo = currentMaxRoll + i + 1;
-        const stuId = generateId('STU');
-        const parId = generateId('PAR');
-        const mobileSuffix = String(100000 + ((maxAdmNum * 7919) % 899999)).padStart(6, '0');
-        const mobile = `9864${mobileSuffix}`;
-        const prevDue = i === 0 ? 300 : i === 2 ? 500 : 0;
-
-        const studentObj = {
-          id: stuId,
-          admissionNo: String(maxAdmNum),
-          name: tuple[0],
-          dob: `${birthYear}-${String(((i * 3) % 9) + 1).padStart(2, '0')}-${String(10 + ((i * 5) % 15)).padStart(2, '0')}`,
-          gender: (isFemale ? 'Female' : 'Male') as 'Female' | 'Male',
-          fatherName: tuple[1],
-          motherName: tuple[2],
-          mobile,
-          address: localities[(clsIdx + i) % localities.length],
-          className: clsName,
-          section,
-          rollNo,
-          admissionDate: '2026-04-02',
-          previousSchool: clsIdx <= 2 ? 'Anganwadi / Home' : 'Hazirhat Primary School',
-          aadhaarNo: `987654${String(100000 + maxAdmNum).slice(-6)}`,
-          penNo: `PEN261828${String(maxAdmNum).padStart(4, '0')}`,
-          photoUrl: isFemale
-            ? '/src/assets/images/student_avatar_girl_1796222289089.jpg'
-            : '/src/assets/images/student_avatar_boy_1796222287624.jpg',
-          documents: ['Birth Certificate', 'Aadhaar Copy'],
-          previousDue: prevDue,
-          customMonthlyFee: null,
-          isRte: false,
-          status: 'Active' as const,
-          parentId: parId,
-        };
-
-        db.Students.push(studentObj);
-        db.Parents.push({
-          id: parId,
-          fatherName: tuple[1],
-          motherName: tuple[2],
-          mobile,
-          address: studentObj.address,
-          studentIds: [stuId],
-        });
-
-        // Generate 9 months of FeeDemands (April 2026 – December 2026)
-        ACADEMIC_MONTHS_LIST.slice(0, 9).forEach((m, mIdx) => {
-          const examExtra = (mIdx === 3 || mIdx === 6) && fsRow!.examFee > 0 ? fsRow!.examFee : 0;
-          db.FeeDemand.push({
-            id: generateId('DEM'),
-            studentId: stuId,
-            admissionNo: studentObj.admissionNo,
-            studentName: studentObj.name,
-            className: studentObj.className,
-            section: studentObj.section,
-            month: m,
-            previousDue: mIdx === 0 ? prevDue : 0,
-            currentFee: fsRow!.tuitionFee,
-            otherCharges: examExtra,
-            totalDemand: fsRow!.tuitionFee + examExtra,
-            status: 'Unpaid',
-            generatedAt: '2026-04-01T00:00:00.000Z',
-          });
-        });
-
-        // Mark sample attendance entry for today
-        db.StudentAttendance.push({
-          id: generateId('ATT'),
-          date: todayStr,
-          className: clsName,
-          section,
-          studentId: stuId,
-          studentName: studentObj.name,
-          status: i % 5 === 4 ? 'Absent' : 'Present',
-          markedBy: req.authUser!.displayName,
-        });
-
-        if (!firstStudentInClass) firstStudentInClass = studentObj;
-        seededStudentsCount += 1;
-        remainingSlots -= 1;
-      }
-
-      // Issue 1 sample FeeCollection receipt for the first newly seeded student in this class
-      if (firstStudentInClass) {
-        maxReceiptNum = Math.max(1001, maxReceiptNum + 1);
-        const monthlyTotal = fsRow.tuitionFee * 3;
-        const paidTotal = firstStudentInClass.previousDue + monthlyTotal;
-        db.FeeCollection.push({
-          id: generateId('COL'),
-          receiptNo: String(maxReceiptNum),
-          idempotencyKey: generateId('TXN'),
-          studentId: firstStudentInClass.id,
-          admissionNo: firstStudentInClass.admissionNo,
-          studentName: firstStudentInClass.name,
-          className: clsName,
-          month: 'Apr 2026, May 2026, Jun 2026',
-          monthCountLabel: 'Apr May Jun ( 3 Months)',
-          particulars: [
-            ...(firstStudentInClass.previousDue > 0
-              ? [{ label: 'Old Balance', amount: firstStudentInClass.previousDue }]
-              : []),
-            { label: 'Monthly Fee', amount: monthlyTotal },
-          ],
-          totalFeeSnapshot: paidTotal,
-          discountSnapshot: 0,
-          balanceSnapshot: 0,
-          amountPaid: paidTotal,
-          paymentMode: 'Cash',
-          paymentDate: '2026-06-10',
-          receivedBy: req.authUser!.displayName,
-          remarks: `Class-wise demo receipt (${clsName})`,
-          createdAt: new Date().toISOString(),
-        });
-      }
-
-      seededClasses.push(clsName);
-    }
+    const { seededStudentsCount, seededClasses } = seedClassWiseDemoData(db, {
+      mode,
+      className: body.className,
+      studentsPerClass: perClassRequested,
+      actorName: req.authUser!.displayName,
+      maxAllowedNewStudents: remainingSlots,
+    });
 
     appendAudit(
       db,
@@ -8433,12 +8398,88 @@ async function startServer() {
     }
   });
 
+  const httpServer = http.createServer(app);
+
   // Vite dev / static production serving
   if (process.env.NODE_ENV !== 'production') {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: !hmrDisabled,
+        ws: hmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
+    if (hmrDisabled) {
+      app.get('/@vite/client', (_req, res) => {
+        res.type('application/javascript').send(`
+const sheetsMap = new Map();
+const linkSheetsMap = new Map();
+if ("document" in globalThis) {
+  document.querySelectorAll("style[data-vite-dev-id]").forEach((el) => {
+    sheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+  document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id]').forEach((el) => {
+    linkSheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+}
+let lastInsertedStyle;
+export function updateStyle(id, content) {
+  if (linkSheetsMap.has(id)) return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement("style");
+    style.setAttribute("type", "text/css");
+    style.setAttribute("data-vite-dev-id", id);
+    style.textContent = content;
+    if (!lastInsertedStyle) {
+      document.head.appendChild(style);
+      setTimeout(() => { lastInsertedStyle = undefined; }, 0);
+    } else {
+      lastInsertedStyle.insertAdjacentElement("afterend", style);
+    }
+    lastInsertedStyle = style;
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+export function removeStyle(id) {
+  if (linkSheetsMap.has(id)) {
+    document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id="' + CSS.escape(id) + '"]').forEach((el) => el.remove());
+    linkSheetsMap.delete(id);
+  }
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {}
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== "." && url[0] !== "/") return url;
+  const pathname = url.replace(/[?#].*$/, "");
+  const { search, hash } = new URL(url, "http://vite.dev");
+  return pathname + "?" + queryToInject + (search ? "&" + search.slice(1) : "") + (hash || "");
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+      });
+    }
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -8450,7 +8491,7 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`EduCloud Multi-School SaaS ERP running on http://0.0.0.0:${PORT}`);
   });
 }

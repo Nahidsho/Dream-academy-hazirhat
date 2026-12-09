@@ -22,7 +22,6 @@ import type {
   UserAccount,
 } from '../src/types/erp.ts';
 import { ERP_PERMISSIONS } from '../src/types/erp.ts';
-import { seedClassEightDemoData } from './seedData.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const TENANTS_DIR = path.resolve(DATA_DIR, 'tenants');
@@ -127,10 +126,13 @@ export function computeStudentMonthlyDiscountMap(
     (d) => d.studentId === studentId && d.status === 'Approved'
   );
 
+  const monthBaseTuition = new Map<AcademicMonth, number>();
   const monthTuitionRemaining = new Map<AcademicMonth, number>();
   const byMonth = new Map<AcademicMonth, number>();
   for (const d of demands) {
-    monthTuitionRemaining.set(d.month, (monthTuitionRemaining.get(d.month) || 0) + Math.max(0, d.currentFee));
+    const base = (monthBaseTuition.get(d.month) || 0) + Math.max(0, d.currentFee);
+    monthBaseTuition.set(d.month, base);
+    monthTuitionRemaining.set(d.month, base);
     if (!byMonth.has(d.month)) byMonth.set(d.month, 0);
   }
 
@@ -141,7 +143,12 @@ export function computeStudentMonthlyDiscountMap(
     if (ACADEMIC_MONTHS_LIST.includes(disc.month as AcademicMonth)) {
       const m = disc.month as AcademicMonth;
       const avail = monthTuitionRemaining.get(m) || 0;
-      const applied = Math.min(Math.max(0, disc.amount), avail);
+      const baseFee = monthBaseTuition.get(m) || 0;
+      const targetDisc =
+        disc.discountMode === 'percentage' && disc.discountValue && disc.discountValue > 0
+          ? Math.round((baseFee * disc.discountValue) / 100)
+          : Math.max(0, disc.amount);
+      const applied = Math.min(targetDisc, avail);
       if (applied > 0) {
         monthTuitionRemaining.set(m, avail - applied);
         byMonth.set(m, (byMonth.get(m) || 0) + applied);
@@ -150,19 +157,48 @@ export function computeStudentMonthlyDiscountMap(
     }
   }
 
-  // 2. Apply multi-month ('All Months' / 'Annual') discounts strictly across remaining Monthly Tuition Fees
+  // 2. Apply multi-month ('All Months' / 'Annual') discounts strictly across Monthly Tuition Fees
   for (const disc of approvedDiscountsList) {
     if (!ACADEMIC_MONTHS_LIST.includes(disc.month as AcademicMonth)) {
-      let pool = Math.max(0, disc.amount);
-      for (const m of ACADEMIC_MONTHS_LIST) {
-        if (pool <= 0) break;
-        const avail = monthTuitionRemaining.get(m) || 0;
-        if (avail <= 0) continue;
-        const applied = Math.min(pool, avail);
-        monthTuitionRemaining.set(m, avail - applied);
-        byMonth.set(m, (byMonth.get(m) || 0) + applied);
-        totalApplied += applied;
-        pool -= applied;
+      if (disc.discountMode === 'percentage' && disc.discountValue && disc.discountValue > 0) {
+        // Apply percentage evenly to every billed month's tuition fee
+        for (const m of ACADEMIC_MONTHS_LIST) {
+          const avail = monthTuitionRemaining.get(m) || 0;
+          if (avail <= 0) continue;
+          const baseFee = monthBaseTuition.get(m) || 0;
+          const targetDisc = Math.round((baseFee * disc.discountValue) / 100);
+          const applied = Math.min(targetDisc, avail);
+          if (applied > 0) {
+            monthTuitionRemaining.set(m, avail - applied);
+            byMonth.set(m, (byMonth.get(m) || 0) + applied);
+            totalApplied += applied;
+          }
+        }
+      } else if (disc.perMonthAmount && disc.perMonthAmount > 0) {
+        // Apply fixed per-month amount evenly to every billed month's tuition fee
+        for (const m of ACADEMIC_MONTHS_LIST) {
+          const avail = monthTuitionRemaining.get(m) || 0;
+          if (avail <= 0) continue;
+          const applied = Math.min(disc.perMonthAmount, avail);
+          if (applied > 0) {
+            monthTuitionRemaining.set(m, avail - applied);
+            byMonth.set(m, (byMonth.get(m) || 0) + applied);
+            totalApplied += applied;
+          }
+        }
+      } else {
+        // Legacy lump-sum annual/all-months discount pool
+        let pool = Math.max(0, disc.amount);
+        for (const m of ACADEMIC_MONTHS_LIST) {
+          if (pool <= 0) break;
+          const avail = monthTuitionRemaining.get(m) || 0;
+          if (avail <= 0) continue;
+          const applied = Math.min(pool, avail);
+          monthTuitionRemaining.set(m, avail - applied);
+          byMonth.set(m, (byMonth.get(m) || 0) + applied);
+          totalApplied += applied;
+          pool -= applied;
+        }
       }
     }
   }
@@ -209,8 +245,13 @@ export function computeStudentFeeSummary(db: ErpDatabase, student: StudentRecord
 }
 
 export function ensureSetupCatalogs(db: ErpDatabase): void {
-  if (!Array.isArray(db.FeeHeads)) {
-    db.FeeHeads = [];
+  if (!Array.isArray(db.FeeHeads) || db.FeeHeads.length === 0) {
+    db.FeeHeads = [
+      { id: 'FH-ADM', name: 'Admission Fee', code: 'ADM', description: 'Admission Fee', active: true },
+      { id: 'FH-EXM', name: 'Exam Fee', code: 'EXM', description: 'Exam Fee', active: true },
+      { id: 'FH-MON', name: 'Monthly Fee', code: 'MON', description: 'Monthly Fee', active: true },
+      { id: 'FH-DEV', name: 'Development Fee', code: 'DEV', description: 'Development Fee', active: true },
+    ];
   }
 
   if (!Array.isArray(db.FeeFrequencies)) {
@@ -251,15 +292,33 @@ export function ensureSetupCatalogs(db: ErpDatabase): void {
         id: 'FRQ-ONE',
         name: 'One-Time',
         monthsPerYear: 1,
-        applicableMonths: [],
+        applicableMonths: ['April 2026'],
         description: 'Charged once on admission or manual billing',
         active: true,
       },
     ];
   }
 
-  if (!Array.isArray(db.FeeItems)) {
-    db.FeeItems = [];
+  if (!Array.isArray(db.FeeItems) || db.FeeItems.length === 0) {
+    const headFreqMap: Record<string, { freqId: string; freqName: string; amount: number }> = {
+      'FH-ADM': { freqId: 'FRQ-ANN', freqName: 'Annual', amount: 500 },
+      'FH-EXM': { freqId: 'FRQ-QTR', freqName: 'Quarterly', amount: 400 },
+      'FH-MON': { freqId: 'FRQ-MON', freqName: 'Monthly', amount: 600 },
+      'FH-DEV': { freqId: 'FRQ-ANN', freqName: 'Annual', amount: 300 },
+    };
+    db.FeeItems = (db.FeeHeads || []).map((h) => {
+      const match = headFreqMap[h.id] || { freqId: 'FRQ-ANN', freqName: 'Annual', amount: 0 };
+      return {
+        id: `FI-${h.id}-ALL`,
+        className: 'All',
+        feeHeadId: h.id,
+        feeHeadName: h.name,
+        frequencyId: match.freqId,
+        frequencyName: match.freqName,
+        amount: match.amount,
+        active: true,
+      };
+    });
   }
 
   if (!Array.isArray(db.MarksSheets)) {
@@ -654,11 +713,18 @@ export function clearDemoData(db: ErpDatabase): void {
   db.Notices = [];
   db.Certificates = [];
   db.AdmissionEnquiries = [];
-
-  db.Classes = (db.Classes || []).map((c) => ({
-    ...c,
-    classTeacherId: '',
-  }));
+  db.Classes = [];
+  db.Sections = [];
+  db.Subjects = [];
+  db.FeeStructure = [];
+  db.ExamSchedules = [];
+  db.OnlinePaymentOrders = [];
+  db.FeePaymentLinks = [];
+  db.WhatsAppLogs = [];
+  db.FeeItems = [];
+  if (db.Settings) {
+    db.Settings.demoDataActive = false;
+  }
 
   const existingAdmins = (db.Users || []).filter((u) => u.role === 'admin');
   if (existingAdmins.length > 0) {
@@ -687,7 +753,7 @@ export function clearDemoData(db: ErpDatabase): void {
       userRole: 'system',
       action: 'CLEAR_DEMO_DATA',
       module: 'Database',
-      details: 'Removed all demo/sample records. School setup, classes, subjects, fee catalogs, and admin access preserved.',
+      details: 'Removed all demo classes, students, teachers, transactions, and sample records. School settings and admin access preserved.',
     },
   ];
 }
@@ -706,47 +772,10 @@ export function createInitialDatabase(): ErpDatabase {
     lastSyncAt: new Date().toISOString(),
   };
 
-  const classes: ClassRecord[] = CLASS_NAMES.map((name, idx) => ({
-    id: `CLS-${String(idx + 1).padStart(2, '0')}`,
-    name,
-    order: idx + 1,
-    classTeacherId: '',
-    monthlyCapacity: 40,
-  }));
-
-  const sections: SectionRecord[] = CLASS_NAMES.flatMap((className, idx) => [
-    { id: `SEC-${idx + 1}-A`, className, name: 'A' },
-    { id: `SEC-${idx + 1}-B`, className, name: 'B' },
-  ]);
-
-  const baseSubjects = ['English', 'Assamese', 'Mathematics', 'General Science', 'Social Science'];
+  const classes: ClassRecord[] = [];
+  const sections: SectionRecord[] = [];
   const subjects: SubjectRecord[] = [];
-  for (const className of CLASS_NAMES) {
-    const classSubjs =
-      className === 'Nursery' || className === 'LKG' || className === 'UKG'
-        ? ['English', 'Assamese', 'Number Work', 'Rhymes & Drawing']
-        : baseSubjects;
-    classSubjs.forEach((subjName, sIdx) => {
-      subjects.push({
-        id: `SUB-${className.replace(/\s+/g, '').toUpperCase()}-${sIdx + 1}`,
-        className,
-        name: subjName,
-        code: `${subjName.slice(0, 3).toUpperCase()}-${sIdx + 1}`,
-        maxMarks: 100,
-        passMarks: 35,
-      });
-    });
-  }
-
-  const feeStructure: FeeStructureRecord[] = CLASS_NAMES.map((className, idx) => ({
-    id: `FS-${String(idx + 1).padStart(2, '0')}`,
-    className,
-    tuitionFee: 0,
-    admissionFee: 0,
-    examFee: 0,
-    computerLibraryFee: 0,
-    otherCharges: 0,
-  }));
+  const feeStructure: FeeStructureRecord[] = [];
 
   // Build Administrator account (password unclaimed initially until setup-admin)
   const users: UserAccount[] = [
@@ -804,7 +833,6 @@ export function createInitialDatabase(): ErpDatabase {
   };
 
   ensureSetupCatalogs(db);
-  seedClassEightDemoData(db);
   rebuildFeeLedgerAndDemandStatuses(db);
   rebuildExamResults(db);
   db.Dashboard = computeDashboardSummary(db);

@@ -148,9 +148,12 @@ export function getStudentMonthsBreakdown(
   );
 
   if (studentApprovedDiscounts.length > 0) {
+    const baseTuitionMap = new Map<AcademicMonth, number>();
     const tuitionAvail = new Map<AcademicMonth, number>();
     for (const bm of baseMonths) {
-      tuitionAvail.set(bm.month, Math.max(0, bm.tuitionAmount));
+      const base = Math.max(0, bm.tuitionAmount);
+      baseTuitionMap.set(bm.month, base);
+      tuitionAvail.set(bm.month, base);
       monthDiscountMap.set(bm.month, 0);
     }
 
@@ -158,7 +161,12 @@ export function getStudentMonthsBreakdown(
       if (ACADEMIC_MONTHS.includes(disc.month as AcademicMonth)) {
         const m = disc.month as AcademicMonth;
         const avail = tuitionAvail.get(m) || 0;
-        const applied = Math.min(Math.max(0, disc.amount), avail);
+        const base = baseTuitionMap.get(m) || 0;
+        const targetDisc =
+          disc.discountMode === 'percentage' && disc.discountValue && disc.discountValue > 0
+            ? Math.round((base * disc.discountValue) / 100)
+            : Math.max(0, disc.amount);
+        const applied = Math.min(targetDisc, avail);
         tuitionAvail.set(m, avail - applied);
         monthDiscountMap.set(m, (monthDiscountMap.get(m) || 0) + applied);
       }
@@ -166,15 +174,39 @@ export function getStudentMonthsBreakdown(
 
     for (const disc of studentApprovedDiscounts) {
       if (!ACADEMIC_MONTHS.includes(disc.month as AcademicMonth)) {
-        let pool = Math.max(0, disc.amount);
-        for (const bm of baseMonths) {
-          if (pool <= 0) break;
-          const avail = tuitionAvail.get(bm.month) || 0;
-          if (avail <= 0) continue;
-          const applied = Math.min(pool, avail);
-          tuitionAvail.set(bm.month, avail - applied);
-          monthDiscountMap.set(bm.month, (monthDiscountMap.get(bm.month) || 0) + applied);
-          pool -= applied;
+        if (disc.discountMode === 'percentage' && disc.discountValue && disc.discountValue > 0) {
+          for (const bm of baseMonths) {
+            const avail = tuitionAvail.get(bm.month) || 0;
+            if (avail <= 0) continue;
+            const base = baseTuitionMap.get(bm.month) || 0;
+            const targetDisc = Math.round((base * disc.discountValue) / 100);
+            const applied = Math.min(targetDisc, avail);
+            if (applied > 0) {
+              tuitionAvail.set(bm.month, avail - applied);
+              monthDiscountMap.set(bm.month, (monthDiscountMap.get(bm.month) || 0) + applied);
+            }
+          }
+        } else if (disc.perMonthAmount && disc.perMonthAmount > 0) {
+          for (const bm of baseMonths) {
+            const avail = tuitionAvail.get(bm.month) || 0;
+            if (avail <= 0) continue;
+            const applied = Math.min(disc.perMonthAmount, avail);
+            if (applied > 0) {
+              tuitionAvail.set(bm.month, avail - applied);
+              monthDiscountMap.set(bm.month, (monthDiscountMap.get(bm.month) || 0) + applied);
+            }
+          }
+        } else {
+          let pool = Math.max(0, disc.amount);
+          for (const bm of baseMonths) {
+            if (pool <= 0) break;
+            const avail = tuitionAvail.get(bm.month) || 0;
+            if (avail <= 0) continue;
+            const applied = Math.min(pool, avail);
+            tuitionAvail.set(bm.month, avail - applied);
+            monthDiscountMap.set(bm.month, (monthDiscountMap.get(bm.month) || 0) + applied);
+            pool -= applied;
+          }
         }
       }
     }

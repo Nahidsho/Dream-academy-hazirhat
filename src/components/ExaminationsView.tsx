@@ -48,9 +48,28 @@ interface AdmitScheduleRow {
   secondMeeting: string;
 }
 
-type ExamTab = 'results' | 'schedule' | 'admit-card' | 'marks' | 'excel-sync' | 'grading' | 'create';
+type ExamTab =
+  | 'results'
+  | 'schedule'
+  | 'routine'
+  | 'admit-card'
+  | 'desk-slip'
+  | 'marks'
+  | 'excel-sync'
+  | 'grading'
+  | 'create';
 
-const VALID_TABS: ExamTab[] = ['results', 'schedule', 'admit-card', 'marks', 'excel-sync', 'grading', 'create'];
+const VALID_TABS: ExamTab[] = [
+  'results',
+  'schedule',
+  'routine',
+  'admit-card',
+  'desk-slip',
+  'marks',
+  'excel-sync',
+  'grading',
+  'create',
+];
 
 export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
   user,
@@ -99,6 +118,19 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
   const [deleteScheduleTarget, setDeleteScheduleTarget] = useState<ExamScheduleRecord | null>(null);
   const [deleteExamTargetId, setDeleteExamTargetId] = useState<string | null>(null);
 
+  // Class-wise Exam Routine PDF (4 per A4 Page) state
+  const [routineExamId, setRoutineExamId] = useState<string>(exams[0]?.id || 'EXM-UNIT1');
+  const [routineSelectedClasses, setRoutineSelectedClasses] = useState<string[]>([]);
+  const [routineMeeting1Label, setRoutineMeeting1Label] = useState<string>('1st Meeting (10:00 AM)');
+  const [routineMeeting2Label, setRoutineMeeting2Label] = useState<string>('2nd Meeting (01:00 PM)');
+  const [routineNotice, setRoutineNotice] = useState<string>(
+    'Reporting time: 30 minutes before exam. Admit card is mandatory.'
+  );
+  const [routineSignatureLabel, setRoutineSignatureLabel] = useState<string>('Principal / Exam Controller');
+  const [routineOnlyScheduledDates, setRoutineOnlyScheduledDates] = useState<boolean>(true);
+  const routinePrintRef = useRef<HTMLDivElement | null>(null);
+  const routinePreviewAnchorRef = useRef<HTMLDivElement | null>(null);
+
   // Grading rules editor state
   const [rulesDraft, setRulesDraft] = useState<GradeRuleRecord[]>(() =>
     gradingRules.map((r) => ({ ...r }))
@@ -133,6 +165,18 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
   const [showAdmitPreview, setShowAdmitPreview] = useState<boolean>(false);
   const [editingAdmitSchedule, setEditingAdmitSchedule] = useState<boolean>(false);
   const admitPrintRef = useRef<HTMLDivElement | null>(null);
+
+  // Exam Desk Slip PDF Generator state (6 / 8 / 12 cut-ready slips per A4 page)
+  const [deskExamId, setDeskExamId] = useState<string>(exams[0]?.id || 'EXM-UNIT1');
+  const [deskClass, setDeskClass] = useState<string>(defaultClassWithStudents);
+  const [deskSection, setDeskSection] = useState<string>('All');
+  const [deskRoomNo, setDeskRoomNo] = useState<string>('');
+  const [deskLayoutPerPage, setDeskLayoutPerPage] = useState<6 | 8 | 12>(8);
+  const [deskShowPhoto, setDeskShowPhoto] = useState<boolean>(true);
+  const [deskShowFatherName, setDeskShowFatherName] = useState<boolean>(true);
+  const [deskSelectedIds, setDeskSelectedIds] = useState<Record<string, boolean>>({});
+  const deskPrintRef = useRef<HTMLDivElement | null>(null);
+  const deskPreviewAnchorRef = useRef<HTMLDivElement | null>(null);
 
   const [newExam, setNewExam] = useState({
     name: '',
@@ -175,9 +219,11 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
   useEffect(() => {
     if (!selectedExamId && exams[0]?.id) setSelectedExamId(exams[0].id);
     if (!scheduleExamId && exams[0]?.id) setScheduleExamId(exams[0].id);
+    if (!routineExamId && exams[0]?.id) setRoutineExamId(exams[0].id);
     if (!admitExamId && exams[0]?.id) setAdmitExamId(exams[0].id);
+    if (!deskExamId && exams[0]?.id) setDeskExamId(exams[0].id);
     if (!syncExamId && exams[0]?.id) setSyncExamId(exams[0].id);
-  }, [exams, selectedExamId, scheduleExamId, admitExamId, syncExamId]);
+  }, [exams, selectedExamId, scheduleExamId, routineExamId, admitExamId, deskExamId, syncExamId]);
 
   useEffect(() => {
     if (!selectedClass && defaultClassWithStudents) {
@@ -186,10 +232,24 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
     if (!admitClass && defaultClassWithStudents) {
       setAdmitClass(defaultClassWithStudents);
     }
+    if (!deskClass && defaultClassWithStudents) {
+      setDeskClass(defaultClassWithStudents);
+    }
     if (!syncClass && defaultClassWithStudents) {
       setSyncClass(defaultClassWithStudents);
     }
-  }, [defaultClassWithStudents, selectedClass, admitClass, syncClass]);
+  }, [defaultClassWithStudents, selectedClass, admitClass, deskClass, syncClass]);
+
+  useEffect(() => {
+    if (classNames.length > 0 && routineSelectedClasses.length === 0) {
+      if (user.role === 'student' || user.role === 'parent') {
+        const stuClasses = Array.from(new Set(students.map((s) => s.className).filter(Boolean)));
+        setRoutineSelectedClasses(stuClasses.length > 0 ? stuClasses : classNames);
+      } else {
+        setRoutineSelectedClasses(classNames);
+      }
+    }
+  }, [classNames, routineSelectedClasses.length, user.role, students]);
 
   // Poll ERP state periodically while active live teacher sheets exist so teacher marks appear automatically
   useEffect(() => {
@@ -229,6 +289,81 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
       .filter((s) => s.examId === scheduleExamId || (!s.examId && scheduleExamId === exams[0]?.id))
       .sort((a, b) => a.date.localeCompare(b.date));
   }, [examSchedules, scheduleExamId, exams]);
+
+  // Class-wise Exam Routine PDF (4 cards per A4 page) memos
+  const routineExamObj = useMemo(
+    () => exams.find((e) => e.id === routineExamId) || exams[0] || null,
+    [exams, routineExamId]
+  );
+  const routineExamName = routineExamObj?.name || 'Examination';
+
+  const routineExamSchedules = useMemo(() => {
+    return examSchedules
+      .filter((s) => s.examId === routineExamId || (!s.examId && routineExamId === exams[0]?.id))
+      .sort((a, b) => a.date.localeCompare(b.date));
+  }, [examSchedules, routineExamId, exams]);
+
+  const scheduledRoutineClassNames = useMemo(() => {
+    return classNames.filter((cls) =>
+      routineExamSchedules.some((row) => {
+        const entry = row.classes?.[cls];
+        const first = entry?.firstMeeting?.trim() || '---';
+        const second = entry?.secondMeeting?.trim() || '---';
+        return first !== '---' || second !== '---';
+      })
+    );
+  }, [classNames, routineExamSchedules]);
+
+  const routineClassCards = useMemo(() => {
+    const selectedSet = new Set(routineSelectedClasses);
+    const chosenClasses = classNames.filter((c) => selectedSet.has(c));
+
+    return chosenClasses.map((cls) => {
+      const rows = routineExamSchedules
+        .map((row) => {
+          const entry = row.classes?.[cls];
+          const first = entry?.firstMeeting?.trim() || '---';
+          const second = entry?.secondMeeting?.trim() || '---';
+          const parsed = row.date ? new Date(`${row.date}T00:00:00`) : null;
+          const weekday =
+            parsed && !Number.isNaN(parsed.getTime())
+              ? parsed.toLocaleDateString('en-US', { weekday: 'short' })
+              : '';
+          return {
+            id: row.id,
+            date: row.date,
+            dateLabel: row.dateLabel || formatDateIN(row.date),
+            weekday,
+            firstMeeting: first,
+            secondMeeting: second,
+          };
+        })
+        .filter((r) => !routineOnlyScheduledDates || r.firstMeeting !== '---' || r.secondMeeting !== '---');
+
+      const hasFirst = rows.some((r) => r.firstMeeting !== '' && r.firstMeeting !== '---');
+      const hasSecond = rows.some((r) => r.secondMeeting !== '' && r.secondMeeting !== '---');
+      return {
+        className: cls,
+        rows,
+        hasFirst,
+        hasSecond,
+      };
+    });
+  }, [classNames, routineSelectedClasses, routineExamSchedules, routineOnlyScheduledDates]);
+
+  const routinePages = useMemo(() => {
+    const pages: typeof routineClassCards[] = [];
+    for (let i = 0; i < routineClassCards.length; i += 4) {
+      pages.push(routineClassCards.slice(i, i + 4));
+    }
+    return pages;
+  }, [routineClassCards]);
+
+  const toggleRoutineClass = (cls: string) => {
+    setRoutineSelectedClasses((prev) =>
+      prev.includes(cls) ? prev.filter((c) => c !== cls) : [...prev, cls]
+    );
+  };
 
   // Derived schedule rows for Admit Card (automatically pulled from saved ExamSchedules for selected Exam + Class)
   const derivedAdmitScheduleRows = useMemo<AdmitScheduleRow[]>(() => {
@@ -309,6 +444,72 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
     }
     return pairs;
   }, [selectedAdmitStudents]);
+
+  // Exam Desk Slip memos & helpers
+  const deskExamObj = useMemo(
+    () => exams.find((e) => e.id === deskExamId) || exams[0] || null,
+    [exams, deskExamId]
+  );
+  const deskExamName = deskExamObj?.name || 'FIRST UNIT TEST';
+
+  const deskSections = useMemo(() => {
+    const secs = Array.from(
+      new Set(
+        students
+          .filter((s) => (deskClass === 'All' ? true : s.className === deskClass))
+          .map((s) => s.section || 'A')
+      )
+    ).sort();
+    return secs.length > 0 ? secs : ['A', 'B'];
+  }, [students, deskClass]);
+
+  const deskFilteredStudents = useMemo(() => {
+    return students
+      .filter((s) => s.status === 'Active')
+      .filter((s) => (deskClass === 'All' ? true : s.className === deskClass))
+      .filter((s) => (deskSection === 'All' ? true : (s.section || 'A') === deskSection))
+      .sort((a, b) => {
+        const clsA = classNames.indexOf(a.className);
+        const clsB = classNames.indexOf(b.className);
+        if (clsA !== clsB) return clsA - clsB;
+        const secCmp = (a.section || 'A').localeCompare(b.section || 'A');
+        if (secCmp !== 0) return secCmp;
+        return a.rollNo - b.rollNo;
+      });
+  }, [students, deskClass, deskSection, classNames]);
+
+  useEffect(() => {
+    const initialMap: Record<string, boolean> = {};
+    for (const s of deskFilteredStudents) {
+      initialMap[s.id] = true;
+    }
+    setDeskSelectedIds(initialMap);
+  }, [deskFilteredStudents]);
+
+  const selectedDeskStudents = useMemo(
+    () => deskFilteredStudents.filter((s) => deskSelectedIds[s.id]),
+    [deskFilteredStudents, deskSelectedIds]
+  );
+
+  const deskPages = useMemo(() => {
+    const pages: StudentRecord[][] = [];
+    const perPage = deskLayoutPerPage;
+    for (let i = 0; i < selectedDeskStudents.length; i += perPage) {
+      pages.push(selectedDeskStudents.slice(i, i + perPage));
+    }
+    return pages;
+  }, [selectedDeskStudents, deskLayoutPerPage]);
+
+  const allDeskSelected =
+    deskFilteredStudents.length > 0 && deskFilteredStudents.every((s) => Boolean(deskSelectedIds[s.id]));
+
+  const toggleAllDeskStudents = (checked: boolean) => {
+    const next: Record<string, boolean> = {};
+    for (const s of deskFilteredStudents) {
+      next[s.id] = checked;
+    }
+    setDeskSelectedIds(next);
+  };
 
   const hasFirstMeetingSubjects = useMemo(
     () => scheduleRows.some((r) => r.firstMeeting.trim() !== '' && r.firstMeeting.trim() !== '---'),
@@ -1167,6 +1368,16 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
           )}
           <button
             type="button"
+            onClick={() => setTab('routine')}
+            className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md whitespace-nowrap ${
+              tab === 'routine' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+            }`}
+          >
+            <Printer className="w-3.5 h-3.5 text-red-700" />
+            <span>Exam Schedule (4 / A4)</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setTab('admit-card')}
             className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md whitespace-nowrap ${
               tab === 'admit-card' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
@@ -1174,6 +1385,16 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
           >
             <FileCheck2 className="w-3.5 h-3.5" />
             <span>Exam Admit Card</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('desk-slip')}
+            className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md whitespace-nowrap ${
+              tab === 'desk-slip' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+            }`}
+          >
+            <Printer className="w-3.5 h-3.5 text-blue-700" />
+            <span>Exam Desk Slip PDF</span>
           </button>
           {canEditMarks && (
             <button
@@ -1290,6 +1511,17 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
               className="px-3.5 py-1.5 rounded bg-[#2e7ab8] hover:bg-[#23659c] text-white text-xs font-semibold"
             >
               Show Exam Schedule
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRoutineExamId(scheduleExamId);
+                setTab('routine');
+              }}
+              className="ml-auto inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[#dc2626] hover:bg-[#b91c1c] text-white text-xs font-semibold"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Class Exam Schedule PDF (4 / A4)</span>
             </button>
           </div>
 
@@ -1459,7 +1691,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                 </tbody>
               </table>
             </div>
-            <div className="p-3 border-t border-slate-200 bg-slate-50">
+            <div className="p-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={openAddScheduleEditor}
@@ -1467,6 +1699,355 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
               >
                 Add New Exam Date &amp; Schedule
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRoutineExamId(scheduleExamId);
+                  setTab('routine');
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print / Save Class Exam Schedule PDF (4 per A4 Page)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: CLASS EXAM SCHEDULE PDF (4 PER A4 PAGE) */}
+      {tab === 'routine' && (
+        <div className="space-y-4">
+          {/* Controls Card */}
+          <div className="no-print bg-white border border-slate-200 rounded-lg p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="font-display text-sm font-bold text-slate-900">
+                  Class-wise Exam Schedule PDF (4 Schedules per A4 Page)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Generates a crisp 2×2 A4 grid of individual class exam schedules for notice boards and student handouts.
+                </p>
+              </div>
+              {canEditMarks && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScheduleExamId(routineExamId);
+                    setTab('schedule');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-blue-200 bg-blue-50 text-blue-700 text-xs font-semibold hover:bg-blue-100"
+                >
+                  <CalendarDays className="w-3.5 h-3.5" />
+                  <span>Edit Exam Schedule</span>
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Examination</label>
+                <select
+                  value={routineExamId}
+                  onChange={(e) => setRoutineExamId(e.target.value)}
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded bg-white font-medium"
+                >
+                  {exams.map((ex) => (
+                    <option key={ex.id} value={ex.id}>
+                      {ex.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">1st Meeting Label / Time</label>
+                <input
+                  type="text"
+                  value={routineMeeting1Label}
+                  onChange={(e) => setRoutineMeeting1Label(e.target.value)}
+                  placeholder="1st Meeting (10:00 AM)"
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded bg-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">2nd Meeting Label / Time</label>
+                <input
+                  type="text"
+                  value={routineMeeting2Label}
+                  onChange={(e) => setRoutineMeeting2Label(e.target.value)}
+                  placeholder="2nd Meeting (01:00 PM)"
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded bg-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Signature Text</label>
+                <input
+                  type="text"
+                  value={routineSignatureLabel}
+                  onChange={(e) => setRoutineSignatureLabel(e.target.value)}
+                  placeholder="Principal / Exam Controller"
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded bg-white"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end text-xs">
+              <div className="lg:col-span-8">
+                <label className="block font-semibold text-slate-700 mb-1">Exam Schedule Instruction / Note</label>
+                <input
+                  type="text"
+                  value={routineNotice}
+                  onChange={(e) => setRoutineNotice(e.target.value)}
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded bg-white"
+                />
+              </div>
+              <div className="lg:col-span-4 flex items-center gap-3 pb-1">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={routineOnlyScheduledDates}
+                    onChange={(e) => setRoutineOnlyScheduledDates(e.target.checked)}
+                    className="accent-blue-700"
+                  />
+                  <span>Only show dates with exams for each class</span>
+                </label>
+              </div>
+            </div>
+
+            {/* Class Selector Checkboxes */}
+            <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-800">
+                  Select Classes ({routineSelectedClasses.length} of {classNames.length} selected ·{' '}
+                  {routinePages.length} A4 Page{routinePages.length === 1 ? '' : 's'})
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRoutineSelectedClasses(classNames)}
+                    className="px-2.5 py-1 rounded bg-white border border-slate-300 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    Select All ({classNames.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRoutineSelectedClasses(scheduledRoutineClassNames)}
+                    className="px-2.5 py-1 rounded bg-white border border-slate-300 text-[11px] font-semibold text-blue-700 hover:bg-blue-50"
+                  >
+                    Only Scheduled ({scheduledRoutineClassNames.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRoutineSelectedClasses([])}
+                    className="px-2.5 py-1 rounded bg-white border border-slate-300 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {classNames.map((cls) => {
+                  const checked = routineSelectedClasses.includes(cls);
+                  const hasSched = scheduledRoutineClassNames.includes(cls);
+                  return (
+                    <label
+                      key={cls}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs cursor-pointer select-none transition-colors ${
+                        checked
+                          ? 'bg-blue-700 text-white border-blue-700 font-semibold'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleRoutineClass(cls)}
+                        className="sr-only"
+                      />
+                      <span>{cls}</span>
+                      {!hasSched && (
+                        <span className={`text-[10px] ${checked ? 'text-blue-200' : 'text-slate-400'}`}>(0)</span>
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Print & Save PDF Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <button
+                type="button"
+                disabled={routineClassCards.length === 0}
+                onClick={() => {
+                  setMsg(
+                    `Prepared ${routineClassCards.length} class exam schedule card(s) across ${routinePages.length} A4 page(s) (4 per A4).`
+                  );
+                  routinePreviewAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-[#dc2626] hover:bg-[#b91c1c] text-white text-xs font-bold uppercase tracking-wide disabled:opacity-50"
+              >
+                <CalendarDays className="w-3.5 h-3.5" />
+                <span>Refresh A4 Preview ({routineClassCards.length} Classes)</span>
+              </button>
+
+              <PrintToolbar
+                targetRef={routinePrintRef}
+                filename={`Exam_Schedule_A4_${routineExamName.replace(/\s+/g, '_')}`}
+                format="a4"
+                disabled={routineClassCards.length === 0}
+                printLabel={`Print A4 (${routinePages.length} Page${routinePages.length === 1 ? '' : 's'})`}
+                pdfLabel={`Save PDF (${routinePages.length} A4 Page${routinePages.length === 1 ? '' : 's'})`}
+                compact
+              />
+            </div>
+          </div>
+
+          {/* Printable 4-per-A4 Routine Sheets */}
+          <div ref={routinePreviewAnchorRef}>
+            <div ref={routinePrintRef} className="space-y-6">
+              {routinePages.map((pageCards, pageIdx) => (
+                <div
+                  key={`routine-page-${pageIdx}`}
+                  className={`print-sheet bg-white mx-auto max-w-[820px] p-3 border border-slate-200 shadow-sm print:border-none print:shadow-none ${
+                    pageIdx < routinePages.length - 1 ? 'page-break' : ''
+                  }`}
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-3">
+                    {pageCards.map((card) => (
+                      <div
+                        key={card.className}
+                        className="border-[1.5px] border-black bg-white flex flex-col justify-between min-h-[455px] text-black"
+                      >
+                        <div>
+                          {/* School Header */}
+                          <div className="flex items-center gap-2.5 px-2.5 py-2 border-b border-black bg-[#fef3c7]/60">
+                            <img
+                              src={getSchoolLogoUrl(settings)}
+                              alt="School Logo"
+                              className="h-11 w-auto max-w-[64px] object-contain shrink-0"
+                              referrerPolicy="no-referrer"
+                            />
+                            <div className="flex-1 min-w-0 leading-tight">
+                              <div className="font-serif font-extrabold text-[15px] text-[#991b1b] truncate">
+                                {settings?.schoolName || 'Dream Academy Hazirhat'}
+                              </div>
+                              {settings?.address && (
+                                <div className="text-[9px] font-medium text-slate-700 truncate">
+                                  {settings.address}
+                                </div>
+                              )}
+                              <div className="text-[9px] font-bold text-[#1d4ed8] flex flex-wrap gap-x-2">
+                                {settings?.phone && <span>Mob: {settings.phone}</span>}
+                                <span>Session: {settings?.session || '2026–2027'}</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Exam & Class Banner */}
+                          <div className="bg-[#0f172a] text-white px-2.5 py-1.5 flex items-center justify-between gap-2 border-b border-black">
+                            <div className="text-[11px] font-bold uppercase tracking-wide truncate">
+                              {routineExamName} — EXAM SCHEDULE
+                            </div>
+                            <span className="bg-[#facc15] text-black px-2 py-0.5 text-[11px] font-extrabold uppercase tracking-wide shrink-0">
+                              {card.className}
+                            </span>
+                          </div>
+
+                          {/* Routine Table */}
+                          {card.rows.length > 0 ? (
+                            <table className="w-full text-[10px] border-collapse">
+                              <thead>
+                                <tr className="bg-slate-100 border-b border-black font-bold text-black">
+                                  <th className="py-1.5 px-2 text-left border-r border-black w-[32%]">
+                                    Date &amp; Day
+                                  </th>
+                                  {(card.hasFirst || !card.hasSecond) && (
+                                    <th
+                                      className={`py-1.5 px-2 text-center ${
+                                        card.hasSecond ? 'border-r border-black' : ''
+                                      }`}
+                                    >
+                                      {routineMeeting1Label || '1st Meeting'}
+                                    </th>
+                                  )}
+                                  {card.hasSecond && (
+                                    <th className="py-1.5 px-2 text-center">
+                                      {routineMeeting2Label || '2nd Meeting'}
+                                    </th>
+                                  )}
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {card.rows.map((r, rIdx) => (
+                                  <tr
+                                    key={`${card.className}-${r.id}`}
+                                    className={`border-b border-black ${
+                                      rIdx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white'
+                                    }`}
+                                  >
+                                    <td className="py-1.5 px-2 border-r border-black font-medium whitespace-nowrap">
+                                      <span>{r.dateLabel}</span>
+                                      {r.weekday && (
+                                        <span className="ml-1 text-[9px] text-slate-600">({r.weekday})</span>
+                                      )}
+                                    </td>
+                                    {(card.hasFirst || !card.hasSecond) && (
+                                      <td
+                                        className={`py-1.5 px-2 text-center font-semibold ${
+                                          card.hasSecond ? 'border-r border-black' : ''
+                                        }`}
+                                      >
+                                        {r.firstMeeting || '---'}
+                                      </td>
+                                    )}
+                                    {card.hasSecond && (
+                                      <td className="py-1.5 px-2 text-center font-semibold">
+                                        {r.secondMeeting || '---'}
+                                      </td>
+                                    )}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          ) : (
+                            <div className="p-6 text-center text-[11px] text-slate-500">
+                              No exam subjects scheduled yet for <strong>{card.className}</strong> in{' '}
+                              <strong>{routineExamName}</strong>.
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Card Footer */}
+                        <div>
+                          {routineNotice && (
+                            <div className="bg-[#eff6ff] border-t border-black px-2.5 py-1 text-[9.5px] font-medium text-slate-900 leading-snug">
+                              <strong>Note:</strong> {routineNotice}
+                            </div>
+                          )}
+                          <div className="px-2.5 pt-5 pb-1.5 border-t border-dotted border-slate-400 flex items-end justify-between text-[9.5px] font-semibold text-slate-800">
+                            <span>
+                              {routineExamObj
+                                ? `${formatDateIN(routineExamObj.startDate)} – ${formatDateIN(routineExamObj.endDate)}`
+                                : 'Exam Timetable'}
+                            </span>
+                            <span className="border-t border-slate-700 pt-0.5 px-2">
+                              {routineSignatureLabel || 'Principal / Exam Controller'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+
+              {routinePages.length === 0 && (
+                <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-xs text-slate-500">
+                  Select at least one class above to generate the 4-per-A4 class exam schedule PDF.
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1918,6 +2499,346 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                   )}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: EXAM DESK SLIP PDF GENERATOR */}
+      {tab === 'desk-slip' && (
+        <div className="space-y-4">
+          <div className="no-print bg-white border border-slate-200 rounded-lg p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="font-display text-sm font-bold text-slate-900">
+                  Exam Desk Slip PDF Generator ({deskLayoutPerPage} Slips per A4 Page)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Generate cut-ready examination hall desk stickers showing student Roll No., Name, Class, SID, and optional Photo &amp; Room label.
+                </p>
+              </div>
+              <PrintToolbar
+                targetRef={deskPrintRef}
+                filename={`Exam_Desk_Slips_${deskClass.replace(/\s+/g, '_')}_${deskExamName.replace(/\s+/g, '_')}`}
+                format="a4"
+                disabled={selectedDeskStudents.length === 0}
+                printLabel={`Print A4 (${deskPages.length} Page${deskPages.length === 1 ? '' : 's'})`}
+                pdfLabel={`Save PDF (${selectedDeskStudents.length} Slips)`}
+                compact
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Examination</label>
+                <select
+                  value={deskExamId}
+                  onChange={(e) => setDeskExamId(e.target.value)}
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded bg-white font-medium"
+                >
+                  {exams.map((ex) => (
+                    <option key={ex.id} value={ex.id}>
+                      {ex.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Class</label>
+                <select
+                  value={deskClass}
+                  onChange={(e) => {
+                    setDeskClass(e.target.value);
+                    setDeskSection('All');
+                  }}
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded bg-white"
+                >
+                  <option value="All">All Classes</option>
+                  {classNames.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Section</label>
+                <select
+                  value={deskSection}
+                  onChange={(e) => setDeskSection(e.target.value)}
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded bg-white"
+                >
+                  <option value="All">All Sections</option>
+                  {deskSections.map((sec) => (
+                    <option key={sec} value={sec}>
+                      {sec}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Room / Hall (Optional)</label>
+                <input
+                  type="text"
+                  value={deskRoomNo}
+                  onChange={(e) => setDeskRoomNo(e.target.value)}
+                  placeholder="e.g. Room 01"
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Slips Per A4 Page</label>
+                <select
+                  value={deskLayoutPerPage}
+                  onChange={(e) => setDeskLayoutPerPage(Number(e.target.value) as 6 | 8 | 12)}
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded bg-white font-medium"
+                >
+                  <option value={8}>8 Slips / A4 (2×4 Standard)</option>
+                  <option value={6}>6 Slips / A4 (2×3 Large)</option>
+                  <option value={12}>12 Slips / A4 (3×4 Compact)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs">
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={deskShowPhoto}
+                    onChange={(e) => setDeskShowPhoto(e.target.checked)}
+                    className="accent-blue-700"
+                  />
+                  <span>Show Student Photo</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={deskShowFatherName}
+                    onChange={(e) => setDeskShowFatherName(e.target.checked)}
+                    className="accent-blue-700"
+                  />
+                  <span>Show Father&apos;s Name</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={allDeskSelected}
+                    onChange={(e) => toggleAllDeskStudents(e.target.checked)}
+                    className="accent-blue-700"
+                  />
+                  <span>Select All ({deskFilteredStudents.length})</span>
+                </label>
+              </div>
+
+              <button
+                type="button"
+                disabled={selectedDeskStudents.length === 0}
+                onClick={() => {
+                  setMsg(
+                    `Generated ${selectedDeskStudents.length} exam desk slip(s) across ${deskPages.length} A4 page(s).`
+                  );
+                  deskPreviewAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-[#00a65a] hover:bg-[#008d4c] text-white text-xs font-bold uppercase tracking-wide disabled:opacity-50"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Generate Desk Slip PDF ({selectedDeskStudents.length})</span>
+              </button>
+            </div>
+
+            {/* Compact Scrollable Student Selection Table */}
+            <div className="border border-slate-200 rounded overflow-hidden">
+              <div className="max-h-52 overflow-y-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-700 font-bold">
+                    <tr>
+                      <th className="py-1.5 px-3 w-12">Sr</th>
+                      <th className="py-1.5 px-3 w-16">Roll</th>
+                      <th className="py-1.5 px-3 w-20">SID</th>
+                      <th className="py-1.5 px-3">Student Name</th>
+                      <th className="py-1.5 px-3">Father&apos;s Name</th>
+                      <th className="py-1.5 px-3">Class</th>
+                      <th className="py-1.5 px-3 text-center w-16">Select</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {deskFilteredStudents.map((stu, idx) => (
+                      <tr key={stu.id} className="border-b border-slate-100 hover:bg-slate-50">
+                        <td className="py-1.5 px-3 font-mono">{idx + 1}</td>
+                        <td className="py-1.5 px-3 font-mono font-bold">{stu.rollNo}</td>
+                        <td className="py-1.5 px-3 font-mono">{stu.admissionNo}</td>
+                        <td className="py-1.5 px-3 font-medium text-slate-900">{stu.name.toUpperCase()}</td>
+                        <td className="py-1.5 px-3 text-slate-600">{stu.fatherName.toUpperCase()}</td>
+                        <td className="py-1.5 px-3">
+                          {stu.className} ({stu.section || 'A'})
+                        </td>
+                        <td className="py-1.5 px-3 text-center">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(deskSelectedIds[stu.id])}
+                            onChange={(e) =>
+                              setDeskSelectedIds((prev) => ({ ...prev, [stu.id]: e.target.checked }))
+                            }
+                            className="cursor-pointer accent-blue-700"
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                    {deskFilteredStudents.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="py-6 text-center text-slate-500">
+                          No active students found for {deskClass} ({deskSection}).
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Printable Multi-Page A4 Exam Desk Slips */}
+          <div ref={deskPreviewAnchorRef}>
+            <div ref={deskPrintRef} className="space-y-6">
+              {deskPages.map((pageStudents, pageIdx) => (
+                <div
+                  key={`desk-page-${pageIdx}`}
+                  className={`print-sheet bg-white mx-auto max-w-[820px] p-2.5 border border-slate-200 shadow-sm print:border-none print:shadow-none ${
+                    pageIdx < deskPages.length - 1 ? 'page-break' : ''
+                  }`}
+                >
+                  <div
+                    className={`grid ${
+                      deskLayoutPerPage === 12
+                        ? 'grid-cols-1 sm:grid-cols-3 print:grid-cols-3 gap-2'
+                        : deskLayoutPerPage === 6
+                        ? 'grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-3'
+                        : 'grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-2.5'
+                    }`}
+                  >
+                    {pageStudents.map((stu) => {
+                      const fallbackAvatar =
+                        stu.gender === 'Female'
+                          ? '/src/assets/images/student_avatar_girl_1796222289089.jpg'
+                          : '/src/assets/images/student_avatar_boy_1796222287624.jpg';
+                      const photoSrc = stu.photoUrl || fallbackAvatar;
+                      const isCompact = deskLayoutPerPage === 12;
+
+                      return (
+                        <div
+                          key={stu.id}
+                          className={`border border-dashed border-slate-500 p-1 bg-white ${
+                            deskLayoutPerPage === 6
+                              ? 'min-h-[285px]'
+                              : deskLayoutPerPage === 12
+                              ? 'min-h-[210px]'
+                              : 'min-h-[220px]'
+                          } flex`}
+                        >
+                          <div className="w-full border-[1.5px] border-black bg-white flex flex-col justify-between text-black">
+                            <div>
+                              {/* School Header */}
+                              <div className="flex items-center gap-2 px-2 py-1 border-b border-black bg-[#fef3c7]/70">
+                                <img
+                                  src={getSchoolLogoUrl(settings)}
+                                  alt="School Logo"
+                                  className={`${isCompact ? 'h-6 max-w-[34px]' : 'h-8 max-w-[46px]'} w-auto object-contain shrink-0`}
+                                  referrerPolicy="no-referrer"
+                                />
+                                <div className="flex-1 min-w-0 leading-tight">
+                                  <div
+                                    className={`font-serif font-extrabold text-[#991b1b] truncate ${
+                                      isCompact ? 'text-[11px]' : 'text-[13px]'
+                                    }`}
+                                  >
+                                    {settings?.schoolName || 'Dream Academy Hazirhat'}
+                                  </div>
+                                  <div className="text-[8.5px] font-semibold text-slate-700 truncate">
+                                    Session: {settings?.session || '2026–2027'}
+                                    {settings?.phone ? ` · ${settings.phone}` : ''}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Dark Navy Exam & Room Banner */}
+                              <div className="bg-[#0f172a] text-white px-2 py-1 flex items-center justify-between gap-1.5 border-b border-black">
+                                <span className="text-[9.5px] font-bold uppercase tracking-wide truncate">
+                                  DESK SLIP · {deskExamName}
+                                </span>
+                                {deskRoomNo.trim() && (
+                                  <span className="bg-[#facc15] text-black px-1.5 py-0.5 text-[9px] font-extrabold uppercase shrink-0">
+                                    {deskRoomNo.trim()}
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* Student Roll, Name, Class, SID & Optional Photo */}
+                              <div className="p-2 flex items-start gap-2">
+                                <div className="flex-1 min-w-0 space-y-1">
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <div className="bg-slate-900 text-white px-2 py-0.5 font-mono font-extrabold text-xs tracking-wide shrink-0">
+                                      ROLL: {stu.rollNo}
+                                    </div>
+                                    <div className="border border-black px-1.5 py-0.5 text-[10px] font-bold bg-slate-50 truncate">
+                                      {stu.className} ({stu.section || 'A'})
+                                    </div>
+                                  </div>
+
+                                  <div className="text-[11px] leading-snug pt-0.5">
+                                    <div className="font-bold text-black uppercase truncate" title={stu.name}>
+                                      {stu.name}
+                                    </div>
+                                    {deskShowFatherName && (
+                                      <div className="text-[9.5px] text-slate-700 truncate">
+                                        <span className="font-semibold">S/O, D/O:</span> {stu.fatherName.toUpperCase()}
+                                      </div>
+                                    )}
+                                    <div className="text-[10px] font-mono text-slate-800 pt-0.5">
+                                      <span className="font-semibold">Student ID:</span> {stu.admissionNo}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {deskShowPhoto && (
+                                  <div
+                                    className={`${
+                                      isCompact ? 'w-10 h-12' : 'w-12 h-14'
+                                    } border border-black shrink-0 overflow-hidden bg-slate-100`}
+                                  >
+                                    <img
+                                      src={photoSrc}
+                                      alt={stu.name}
+                                      className="w-full h-full object-cover"
+                                      referrerPolicy="no-referrer"
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Bottom Cut / Signature Strip */}
+                            <div className="px-2 py-1 border-t border-dotted border-slate-500 bg-slate-50/70 flex items-center justify-between text-[8.5px] font-semibold text-slate-700">
+                              <span>EXAM HALL BENCH LABEL</span>
+                              <span>Invigilator / Controller</span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+
+              {deskPages.length === 0 && (
+                <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-xs text-slate-500">
+                  Select at least one student above to generate cut-ready A4 Exam Desk Slips.
+                </div>
+              )}
             </div>
           </div>
         </div>

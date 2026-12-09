@@ -13,6 +13,7 @@ import {
   Bell,
   BookOpenCheck,
   Building2,
+  Calendar,
   CalendarCheck,
   ChevronDown,
   ChevronLeft,
@@ -147,12 +148,12 @@ const MENU_GROUPS: MenuGroup[] = [
     defaultTarget: 'fees',
     items: [
       { label: 'Receive Fee', target: 'fees', subTab: 'collect', permission: 'fees_collect' },
-      { label: 'Receive Fee by ID', target: 'fees', subTab: 'collect', permission: 'fees_collect' },
       { label: 'My Fee Receipt Book', target: 'report-receipts', permission: ['reports', 'fees_collect'] },
       { label: 'Fee Receipt Book All', target: 'report-receipts', permission: ['reports', 'fees_collect'] },
       { label: 'Fee Collection Report', target: 'fees', subTab: 'overview', permission: ['reports', 'fees_collect'] },
       { label: 'Fee Item Receipt Report', target: 'report-receipts', permission: ['reports', 'fees_collect'] },
       { label: 'Fee Setting', target: 'master-setup', subTab: 'fee-heads', permission: ['settings', 'fees_collect'] },
+      { label: 'Fee Item', target: 'master-setup', subTab: 'fee-items', permission: ['settings', 'fees_collect'] },
       { label: 'Discounted Student List', target: 'fees', subTab: 'discounts', permission: 'fees_collect' },
       { label: 'Delete Fee Receipt', target: 'fees', subTab: 'delete-receipt', permission: 'fees_delete' },
       { label: 'Account Books', target: 'accounts', permission: 'accounts' },
@@ -200,9 +201,10 @@ const MENU_GROUPS: MenuGroup[] = [
       { label: 'Set/Edit Grade by %', target: 'examinations', subTab: 'grading', permission: 'exams' },
       { label: 'Set/Edit Grading', target: 'examinations', subTab: 'grading', permission: 'exams' },
       { label: 'Set/Edit Exam Schedule', target: 'examinations', subTab: 'schedule', permission: 'exams' },
+      { label: 'Exam Schedule PDF (4 / A4)', target: 'examinations', subTab: 'routine', permission: 'exams' },
       { label: 'Set Absent Text/Marks', target: 'examinations', subTab: 'grading', permission: 'exams' },
       { label: 'Exam Admit Card', target: 'examinations', subTab: 'admit-card', permission: 'exams' },
-      { label: 'PRINT Desk Slip', target: 'examinations', subTab: 'admit-card', permission: 'exams' },
+      { label: 'PRINT Desk Slip', target: 'examinations', subTab: 'desk-slip', permission: 'exams' },
       { label: 'PRINT OLD Results', target: 'examinations', subTab: 'results', permission: 'exams' },
       { label: 'Transfer Number : Best of 2 Ex...', target: 'examinations', subTab: 'results', permission: 'exams' },
     ],
@@ -337,6 +339,7 @@ export default function App() {
   const [userControlSubTab, setUserControlSubTab] = useState<string | undefined>(undefined);
   const [settingsSubTab, setSettingsSubTab] = useState<string | undefined>(undefined);
   const [ledgerStudentId, setLedgerStudentId] = useState<string | null>(null);
+  const [activeSidebarItemKey, setActiveSidebarItemKey] = useState<string | null>(null);
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -485,6 +488,7 @@ export default function App() {
     setUserControlSubTab(undefined);
     setSettingsSubTab(undefined);
     setLedgerStudentId(null);
+    setActiveSidebarItemKey(null);
   }, []);
 
   const handleAuthenticated = useCallback(async (newToken: string, authedUser: AuthUserPublic) => {
@@ -590,8 +594,9 @@ export default function App() {
     }
   };
 
-  const handleNavigate = (target: NavSection, subTab?: string) => {
+  const handleNavigate = (target: NavSection, subTab?: string, clickedKey?: string) => {
     setSection(target);
+    setActiveSidebarItemKey(clickedKey || null);
     if (target === 'students') {
       setStudentSubTab(subTab);
     } else if (target === 'master-setup') {
@@ -610,13 +615,41 @@ export default function App() {
     setUserMenuOpen(false);
   };
 
+  const isSidebarSubItemActive = (groupId: string, subItem: SubMenuItem): boolean => {
+    if (section !== subItem.target) return false;
+    if (activeSidebarItemKey) {
+      return activeSidebarItemKey === `${groupId}::${subItem.label}`;
+    }
+    if (subItem.target === 'students') {
+      return (subItem.subTab || 'directory') === (studentSubTab || 'directory');
+    }
+    if (subItem.target === 'examinations') {
+      return (subItem.subTab || 'results') === (examSubTab || 'results');
+    }
+    if (subItem.target === 'fees') {
+      return (subItem.subTab || 'overview') === (feeSubTab || 'overview');
+    }
+    if (subItem.target === 'master-setup') {
+      return (subItem.subTab || 'classes') === (setupSubTab || 'classes');
+    }
+    if (subItem.target === 'user-control') {
+      return (subItem.subTab || 'list') === (userControlSubTab || 'list');
+    }
+    if (subItem.target === 'settings') {
+      return (subItem.subTab || 'backup') === (settingsSubTab || 'backup');
+    }
+    return false;
+  };
+
   const handleOpenLedger = (studentId: string) => {
+    setActiveSidebarItemKey(null);
     setLedgerStudentId(studentId);
     setFeeSubTab('ledger');
     setSection('fees');
   };
 
   const handleOpenCollectFee = (studentId: string) => {
+    setActiveSidebarItemKey(null);
     setLedgerStudentId(studentId);
     setFeeSubTab('collect');
     setSection('fees');
@@ -971,15 +1004,13 @@ export default function App() {
                     {isOpen && (
                       <div className="mt-0.5 ml-2 pl-2 border-l border-slate-800 space-y-0.5">
                         {group.items.map((subItem, idx) => {
-                          const active =
-                            section === subItem.target &&
-                            (subItem.target !== 'students' ||
-                              (subItem.subTab || 'directory') === (studentSubTab || 'directory'));
+                          const itemKey = `${group.id}::${subItem.label}`;
+                          const active = isSidebarSubItemActive(group.id, subItem);
                           return (
                             <button
                               key={idx}
                               type="button"
-                              onClick={() => handleNavigate(subItem.target, subItem.subTab)}
+                              onClick={() => handleNavigate(subItem.target, subItem.subTab, itemKey)}
                               className={`w-full flex items-center gap-2 px-2 py-1 rounded text-[11px] text-left transition-colors truncate ${
                                 active
                                   ? 'bg-blue-700 text-white font-medium'
@@ -1056,6 +1087,12 @@ export default function App() {
             <LogOut className="w-4 h-4 shrink-0" />
             {!sidebarCollapsed && <span>Log Out</span>}
           </button>
+          {!sidebarCollapsed && (
+            <div className="px-2 pt-1 border-t border-slate-800/60 flex items-center justify-between text-[10px] text-slate-500 font-mono">
+              <span>ERP Version 1.0</span>
+              <span className="text-emerald-400 font-semibold">● Core v1.0.4</span>
+            </div>
+          )}
         </div>
       </aside>
 
@@ -1112,15 +1149,13 @@ export default function App() {
                     {isOpen && (
                       <div className="ml-3 pl-2 border-l border-slate-800 space-y-0.5 mt-0.5">
                         {group.items.map((sub, sIdx) => {
-                          const active =
-                            section === sub.target &&
-                            (sub.target !== 'students' ||
-                              (sub.subTab || 'directory') === (studentSubTab || 'directory'));
+                          const itemKey = `${group.id}::${sub.label}`;
+                          const active = isSidebarSubItemActive(group.id, sub);
                           return (
                           <button
                             key={sIdx}
                             type="button"
-                            onClick={() => handleNavigate(sub.target, sub.subTab)}
+                            onClick={() => handleNavigate(sub.target, sub.subTab, itemKey)}
                             className={`w-full text-left py-1 px-2 rounded text-[11px] truncate block ${
                               active
                                 ? 'bg-blue-700 text-white font-medium'
@@ -1213,6 +1248,18 @@ export default function App() {
               <h1 className="font-display text-base font-bold text-slate-900 truncate">
                 {activeNavLabel}
               </h1>
+              <span className="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-100 text-blue-900 border border-blue-200 text-[10px] font-bold tracking-tight shrink-0 font-mono">
+                ERP v1.0
+              </span>
+              <button
+                type="button"
+                onClick={() => handleNavigate('settings', 'session')}
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-semibold shadow-2xs transition-colors shrink-0 cursor-pointer"
+                title="Active Academic Session — Click to open Session Settings"
+              >
+                <Calendar className="w-3.5 h-3.5 text-amber-600" />
+                <span>Session: {erpData.Settings?.session || '2026–2027'}</span>
+              </button>
               {subMeta && user.role === 'admin' && (
                 <button
                   type="button"

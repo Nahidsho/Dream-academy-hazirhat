@@ -63,7 +63,7 @@ export const MasterSetupView: React.FC<MasterSetupViewProps> = ({
   // 2) Add Subject State
   const [subjectClassFilter, setSubjectClassFilter] = useState<string>('All');
   const [subjectForm, setSubjectForm] = useState({
-    className: classNames[0] || 'Nursery',
+    className: classNames[0] || '',
     name: '',
     code: '',
     maxMarks: '100',
@@ -87,13 +87,244 @@ export const MasterSetupView: React.FC<MasterSetupViewProps> = ({
   const [itemClassFilter, setItemClassFilter] = useState<string>('All');
   const [itemHeadFilter, setItemHeadFilter] = useState<string>('All');
   const [itemForm, setItemForm] = useState({
-    className: classNames[0] || 'Nursery',
+    className: classNames[0] || '',
     feeHeadId: feeHeads.find((h) => h.active)?.id || '',
     frequencyId: feeFrequencies.find((f) => f.active)?.id || '',
     amount: '',
   });
   const [confirmClearHeads, setConfirmClearHeads] = useState(false);
   const [confirmClearItems, setConfirmClearItems] = useState(false);
+  const [showClassRatesOverride, setShowClassRatesOverride] = useState(false);
+
+  // Fee Item & Main Ledger Matrix State (matching user's Fee Item screenshot)
+  const [matrixSelectedHeadName, setMatrixSelectedHeadName] = useState<string>('Development Fee');
+  const [matrixCustomHeadName, setMatrixCustomHeadName] = useState<string>('');
+  const [matrixFrequency, setMatrixFrequency] = useState<string>('Annual');
+  const [matrixApplicableMonths, setMatrixApplicableMonths] = useState<AcademicMonth[]>(['April 2026']);
+  const [matrixSearch, setMatrixSearch] = useState<string>('');
+  const [matrixEntriesPerPage, setMatrixEntriesPerPage] = useState<number>(10);
+  const [matrixCurrentPage, setMatrixCurrentPage] = useState<number>(1);
+
+  const SHORT_MONTH_NAMES: { short: string; full: AcademicMonth }[] = [
+    { short: 'Apr', full: 'April 2026' },
+    { short: 'May', full: 'May 2026' },
+    { short: 'Jun', full: 'June 2026' },
+    { short: 'Jul', full: 'July 2026' },
+    { short: 'Aug', full: 'August 2026' },
+    { short: 'Sep', full: 'September 2026' },
+    { short: 'Oct', full: 'October 2026' },
+    { short: 'Nov', full: 'November 2026' },
+    { short: 'Dec', full: 'December 2026' },
+    { short: 'Jan', full: 'January 2027' },
+    { short: 'Feb', full: 'February 2027' },
+    { short: 'Mar', full: 'March 2027' },
+  ];
+
+  const getMonthsForFrequency = (freqName: string): AcademicMonth[] => {
+    switch (freqName) {
+      case 'Annual':
+      case 'One Time':
+        return ['April 2026'];
+      case 'Monthly':
+        return [...ACADEMIC_MONTHS];
+      case 'Quarterly':
+        return ['April 2026', 'July 2026', 'October 2026', 'January 2027'];
+      case 'Semi-Annual':
+      case 'Half-Yearly':
+        return ['April 2026', 'October 2026'];
+      case 'Bi-Monthly':
+        return [
+          'April 2026',
+          'June 2026',
+          'August 2026',
+          'October 2026',
+          'December 2026',
+          'February 2027',
+        ];
+      default:
+        return ['April 2026'];
+    }
+  };
+
+  const handleFrequencyChange = (freq: string) => {
+    setMatrixFrequency(freq);
+    if (freq !== 'Custom') {
+      setMatrixApplicableMonths(getMonthsForFrequency(freq));
+    }
+  };
+
+  const handleToggleMatrixMonth = (m: AcademicMonth) => {
+    setMatrixApplicableMonths((prev) => {
+      const exists = prev.includes(m);
+      const next = exists ? prev.filter((item) => item !== m) : [...prev, m];
+      return ACADEMIC_MONTHS.filter((month) => next.includes(month));
+    });
+  };
+
+  const availableFeeHeadOptions = useMemo(() => {
+    const list = Array.from(new Set([
+      'Development Fee',
+      'Admission Fee',
+      'Exam Fee',
+      'Monthly Fee',
+      ...(feeHeads || []).map((h) => h.name),
+    ]));
+    return list;
+  }, [feeHeads]);
+
+  const feeLedgerRows = useMemo(() => {
+    const heads = feeHeads || [];
+    const items = feeItems || [];
+    const freqs = feeFrequencies || [];
+
+    const defaultScreenshotItems = ['Admission Fee', 'Exam Fee', 'Monthly Fee', 'Development Fee'];
+    const rowMap = new Map<string, { id: string; name: string; code: string; freqName: string; applicableMonths: AcademicMonth[] }>();
+
+    heads.forEach((h) => {
+      const item = items.find((fi) => fi.feeHeadId === h.id);
+      const freq = item
+        ? freqs.find((f) => f.id === item.frequencyId)
+        : freqs.find(
+            (f) =>
+              f.name.toLowerCase() === h.name.toLowerCase() ||
+              (h.name.toLowerCase().includes('annual') && f.name === 'Annual') ||
+              (h.name.toLowerCase().includes('monthly') && f.name === 'Monthly') ||
+              (h.name.toLowerCase().includes('exam') && f.name === 'Quarterly')
+          );
+
+      let applicable = freq?.applicableMonths || [];
+      if (applicable.length === 0) {
+        if (h.name.toLowerCase().includes('monthly')) applicable = [...ACADEMIC_MONTHS];
+        else if (h.name.toLowerCase().includes('exam'))
+          applicable = ['April 2026', 'July 2026', 'October 2026', 'January 2027'];
+        else applicable = ['April 2026'];
+      }
+      const freqName = freq?.name || (applicable.length === 12 ? 'Monthly' : applicable.length === 4 ? 'Quarterly' : 'Annual');
+
+      rowMap.set(h.name.toLowerCase(), {
+        id: h.id,
+        name: h.name,
+        code: h.code,
+        freqName,
+        applicableMonths: applicable,
+      });
+    });
+
+    defaultScreenshotItems.forEach((name) => {
+      if (!rowMap.has(name.toLowerCase())) {
+        let app: AcademicMonth[] = ['April 2026'];
+        let fn = 'Annual';
+        if (name === 'Exam Fee') {
+          app = ['April 2026', 'July 2026', 'October 2026', 'January 2027'];
+          fn = 'Quarterly';
+        } else if (name === 'Monthly Fee') {
+          app = [...ACADEMIC_MONTHS];
+          fn = 'Monthly';
+        }
+        rowMap.set(name.toLowerCase(), {
+          id: `FH-${name.slice(0, 3).toUpperCase()}`,
+          name,
+          code: name.slice(0, 3).toUpperCase(),
+          freqName: fn,
+          applicableMonths: app,
+        });
+      }
+    });
+
+    return Array.from(rowMap.values());
+  }, [feeHeads, feeItems, feeFrequencies]);
+
+  const filteredLedgerRows = useMemo(() => {
+    const q = matrixSearch.trim().toLowerCase();
+    if (!q) return feeLedgerRows;
+    return feeLedgerRows.filter((r) => r.name.toLowerCase().includes(q) || r.code.toLowerCase().includes(q));
+  }, [feeLedgerRows, matrixSearch]);
+
+  const totalLedgerPages = Math.max(1, Math.ceil(filteredLedgerRows.length / matrixEntriesPerPage));
+  const paginatedLedgerRows = useMemo(() => {
+    const start = (matrixCurrentPage - 1) * matrixEntriesPerPage;
+    return filteredLedgerRows.slice(start, start + matrixEntriesPerPage);
+  }, [filteredLedgerRows, matrixCurrentPage, matrixEntriesPerPage]);
+
+  const handleSaveMatrixItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const effectiveName = (
+      matrixSelectedHeadName === '__NEW__' ? matrixCustomHeadName : matrixSelectedHeadName
+    ).trim();
+
+    if (!effectiveName) {
+      setErr('Please select or enter a Fee Item Name.');
+      return;
+    }
+
+    setBusy(true);
+    clearBanner();
+    try {
+      const res = await apiRequest<{ state: Partial<ErpDatabase> }>(
+        '/api/fee-ledger-matrix/save',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            feeItemName: effectiveName,
+            frequencyName: matrixFrequency,
+            applicableMonths: matrixApplicableMonths,
+          }),
+        },
+        token
+      );
+      onStateUpdate(res.state);
+      setMsg(`Saved "${effectiveName}" with ${matrixFrequency} frequency (${matrixApplicableMonths.length} billing month(s)).`);
+      if (matrixSelectedHeadName === '__NEW__') {
+        setMatrixSelectedHeadName(effectiveName);
+        setMatrixCustomHeadName('');
+      }
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Failed to save fee item.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleRowMonthDirectly = async (headId: string, month: AcademicMonth, enabled: boolean) => {
+    clearBanner();
+    try {
+      const res = await apiRequest<{ state: Partial<ErpDatabase> }>(
+        '/api/fee-ledger-matrix/toggle-month',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            feeHeadId: headId,
+            month,
+            enabled,
+          }),
+        },
+        token
+      );
+      onStateUpdate(res.state);
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Failed to toggle month.');
+    }
+  };
+
+  const handleLoadRowToForm = (row: { name: string; freqName: string; applicableMonths: AcademicMonth[] }) => {
+    setMatrixSelectedHeadName(row.name);
+    setMatrixFrequency(row.freqName);
+    setMatrixApplicableMonths(row.applicableMonths);
+    setMsg(`Loaded "${row.name}" into Fee Item configuration form.`);
+  };
+
+  useEffect(() => {
+    setSubjectForm((prev) =>
+      classNames.length > 0 && !classNames.includes(prev.className)
+        ? { ...prev, className: classNames[0] }
+        : prev
+    );
+    setItemForm((prev) =>
+      classNames.length > 0 && !classNames.includes(prev.className)
+        ? { ...prev, className: classNames[0] }
+        : prev
+    );
+  }, [classNames]);
 
   useEffect(() => {
     const activeHeads = feeHeads.filter((h) => h.active);
@@ -585,7 +816,7 @@ export const MasterSetupView: React.FC<MasterSetupViewProps> = ({
             }`}
           >
             <ListChecks className="w-3.5 h-3.5" />
-            <span>Fee Items ({feeItems.length})</span>
+            <span>Fee Item &amp; Main Ledger ({feeLedgerRows.length})</span>
           </button>
         </div>
       </div>
@@ -666,16 +897,6 @@ export const MasterSetupView: React.FC<MasterSetupViewProps> = ({
                   </option>
                 ))}
               </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Default Monthly Tuition (₹)</label>
-              <input
-                type="number"
-                min={0}
-                value={classForm.tuitionFee}
-                onChange={(e) => setClassForm({ ...classForm, tuitionFee: e.target.value })}
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg font-mono"
-              />
             </div>
             <button
               type="submit"
@@ -1298,215 +1519,380 @@ export const MasterSetupView: React.FC<MasterSetupViewProps> = ({
         </div>
       )}
 
-      {/* TAB 5: FEE ITEMS */}
+      {/* TAB 5: FEE ITEM & FEE MAIN LEDGER MATRIX (Screenshot Design) */}
       {tab === 'fee-items' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <form
-            onSubmit={handleAddFeeItem}
-            className="lg:col-span-4 bg-white border border-slate-200 rounded-lg p-5 space-y-4 h-fit"
-          >
-            <h3 className="font-display text-sm font-bold text-slate-900">Add / Assign Fee Item</h3>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Class *</label>
-              <select
-                value={itemForm.className}
-                onChange={(e) => setItemForm({ ...itemForm, className: e.target.value })}
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
-              >
-                <option value="All">All Classes</option>
-                {classNames.map((c) => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-              </select>
+        <div className="space-y-6">
+          {/* Card 1: Fee Item (Configuration Card) */}
+          <div className="bg-white border border-slate-200 rounded shadow-xs overflow-hidden">
+            <div className="h-1 bg-sky-600 w-full" />
+            <div className="px-5 py-3 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="font-bold text-sm text-slate-800">Fee Item</h3>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Fee Head *</label>
-              <select
-                required
-                value={itemForm.feeHeadId}
-                onChange={(e) => setItemForm({ ...itemForm, feeHeadId: e.target.value })}
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
-              >
-                {feeHeads.filter((h) => h.active).length === 0 ? (
-                  <option value="">No fee heads — add one in Fee Heads tab</option>
-                ) : (
-                  feeHeads
-                    .filter((h) => h.active)
-                    .map((h) => (
-                      <option key={h.id} value={h.id}>
-                        {h.name} ({h.code})
-                      </option>
-                    ))
-                )}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Billing Frequency *</label>
-              <select
-                required
-                value={itemForm.frequencyId}
-                onChange={(e) => setItemForm({ ...itemForm, frequencyId: e.target.value })}
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
-              >
-                {feeFrequencies.filter((f) => f.active).map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name} ({f.monthsPerYear}x/yr)
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Fee Amount (₹) *</label>
-              <input
-                type="number"
-                required
-                min={0}
-                placeholder="e.g. 500"
-                value={itemForm.amount}
-                onChange={(e) => setItemForm({ ...itemForm, amount: e.target.value })}
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg font-mono"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={busy || !itemForm.feeHeadId || !itemForm.frequencyId}
-              className="w-full flex items-center justify-center gap-1.5 py-2 px-4 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 disabled:opacity-60"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Save Fee Item</span>
-            </button>
-            <p className="text-[11px] text-slate-500 leading-relaxed">
-              Configured fee items are applied automatically when generating monthly fee demands in their applicable billing months.
-            </p>
-          </form>
 
-          <div className="lg:col-span-8 bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <h3 className="font-display text-sm font-bold text-slate-900">
-                Configured Fee Items ({filteredFeeItems.length})
-              </h3>
-              <div className="flex flex-wrap items-center gap-2">
-                {feeItems.length > 0 && (
-                  !confirmClearItems ? (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => setConfirmClearItems(true)}
-                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-300 bg-red-50 text-red-700 text-xs font-semibold hover:bg-red-100"
+            <form onSubmit={handleSaveMatrixItem} className="p-5 space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+                <div className="md:col-span-5">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Fee Item Name
+                  </label>
+                  <div className="space-y-1.5">
+                    <select
+                      value={matrixSelectedHeadName}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setMatrixSelectedHeadName(val);
+                        if (val !== '__NEW__') {
+                          const found = feeLedgerRows.find((r) => r.name.toLowerCase() === val.toLowerCase());
+                          if (found) {
+                            setMatrixApplicableMonths(found.applicableMonths);
+                            setMatrixFrequency(found.freqName);
+                          }
+                        }
+                      }}
+                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded bg-white text-slate-800 focus:outline-none focus:ring-1 focus:ring-sky-500"
                     >
-                      <Trash2 className="w-3 h-3" />
-                      <span>Delete All Items</span>
+                      {availableFeeHeadOptions.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                      <option value="__NEW__">+ Add Custom Fee Item...</option>
+                    </select>
+
+                    {matrixSelectedHeadName === '__NEW__' && (
+                      <input
+                        type="text"
+                        required
+                        placeholder="Type new fee item name (e.g. Transport Fee)"
+                        value={matrixCustomHeadName}
+                        onChange={(e) => setMatrixCustomHeadName(e.target.value)}
+                        className="w-full px-3 py-2 text-xs border border-sky-400 rounded bg-sky-50/40 text-slate-900 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                <div className="md:col-span-5">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Payment Frequency
+                  </label>
+                  <select
+                    value={matrixFrequency}
+                    onChange={(e) => handleFrequencyChange(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded bg-white text-slate-800 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                  >
+                    <option value="Annual">Annual</option>
+                    <option value="Monthly">Monthly</option>
+                    <option value="Quarterly">Quarterly</option>
+                    <option value="Semi-Annual">Semi-Annual</option>
+                    <option value="One Time">One Time</option>
+                    <option value="Bi-Monthly">Bi-Monthly</option>
+                    <option value="Custom">Custom</option>
+                  </select>
+                </div>
+
+                <div className="md:col-span-2 flex justify-start md:justify-end">
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="px-6 py-2 bg-[#337ab7] hover:bg-[#286090] text-white text-xs font-semibold rounded shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {busy ? 'Saving...' : 'Save'}
+                  </button>
+                </div>
+              </div>
+
+              {/* 12-Month Checkboxes (3 rows x 4 columns) */}
+              <div className="pt-2 border-t border-slate-100">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-y-2.5 gap-x-6">
+                  {SHORT_MONTH_NAMES.map((m) => {
+                    const isChecked = matrixApplicableMonths.includes(m.full);
+                    return (
+                      <label
+                        key={m.short}
+                        className="inline-flex items-center gap-2 text-xs text-slate-700 font-medium cursor-pointer select-none"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => handleToggleMatrixMonth(m.full)}
+                          className="w-4 h-4 rounded text-blue-600 accent-blue-600 cursor-pointer"
+                        />
+                        <span>{m.short}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </form>
+          </div>
+
+          {/* Card 2: Fee Main Ledger Item List (Matrix Table Card) */}
+          <div className="bg-white border border-slate-200 rounded shadow-xs overflow-hidden">
+            <div className="h-1 bg-sky-600 w-full" />
+            <div className="px-5 py-3 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="font-bold text-sm text-slate-800">Fee Main Ledger Item List</h3>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {/* Top Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+                <div className="flex items-center gap-1.5">
+                  <span>Show</span>
+                  <select
+                    value={matrixEntriesPerPage}
+                    onChange={(e) => {
+                      setMatrixEntriesPerPage(Number(e.target.value));
+                      setMatrixCurrentPage(1);
+                    }}
+                    className="px-2 py-1 border border-slate-300 rounded bg-white text-xs"
+                  >
+                    <option value={10}>10</option>
+                    <option value={25}>25</option>
+                    <option value={50}>50</option>
+                    <option value={100}>100</option>
+                  </select>
+                  <span>entries</span>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor="matrix-search-input" className="font-medium">Search:</label>
+                  <input
+                    id="matrix-search-input"
+                    type="text"
+                    value={matrixSearch}
+                    onChange={(e) => {
+                      setMatrixSearch(e.target.value);
+                      setMatrixCurrentPage(1);
+                    }}
+                    placeholder=""
+                    className="px-2.5 py-1 border border-slate-300 rounded text-xs bg-white focus:outline-none focus:ring-1 focus:ring-sky-500 w-44"
+                  />
+                </div>
+              </div>
+
+              {/* Matrix Data Table */}
+              <div className="overflow-x-auto border border-slate-200 rounded">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-700 font-semibold">
+                      <th className="py-2.5 px-3 border-r border-slate-200 min-w-[140px]">Fee Item</th>
+                      {SHORT_MONTH_NAMES.map((m) => (
+                        <th key={m.short} className="py-2.5 px-2 text-center border-r border-slate-200 min-w-[42px]">
+                          {m.short}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {paginatedLedgerRows.map((row) => (
+                      <tr key={row.id} className="border-b border-slate-100 hover:bg-slate-50/70 transition-colors">
+                        <td className="py-2.5 px-3 border-r border-slate-100">
+                          <button
+                            type="button"
+                            onClick={() => handleLoadRowToForm(row)}
+                            className="inline-block px-2.5 py-1 rounded text-xs font-semibold text-white bg-[#d9534f] hover:bg-[#c9302c] shadow-2xs transition-colors cursor-pointer text-left"
+                            title="Click to edit in form above"
+                          >
+                            {row.name}
+                          </button>
+                        </td>
+                        {SHORT_MONTH_NAMES.map((m) => {
+                          const isChecked = row.applicableMonths.includes(m.full);
+                          return (
+                            <td key={m.short} className="py-2.5 px-2 text-center border-r border-slate-100">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => handleToggleRowMonthDirectly(row.id, m.full, !isChecked)}
+                                className={`w-4 h-4 rounded text-blue-600 accent-blue-600 cursor-pointer ${
+                                  isChecked ? 'opacity-100' : 'opacity-35 hover:opacity-100'
+                                }`}
+                                title={`${row.name} — ${m.short}: ${isChecked ? 'Checked (Click to uncheck)' : 'Unchecked (Click to check)'}`}
+                              />
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                    {paginatedLedgerRows.length === 0 && (
+                      <tr>
+                        <td colSpan={13} className="py-8 text-center text-slate-500">
+                          No fee items found. Add a fee item in the form above.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-slate-50/80 border-t border-slate-200 text-slate-700 font-semibold">
+                      <th className="py-2.5 px-3 border-r border-slate-200">Fee Item</th>
+                      {SHORT_MONTH_NAMES.map((m) => (
+                        <th key={m.short} className="py-2.5 px-2 text-center border-r border-slate-200">
+                          {m.short}
+                        </th>
+                      ))}
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+
+              {/* Pagination Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 pt-1">
+                <div>
+                  Showing {filteredLedgerRows.length === 0 ? 0 : (matrixCurrentPage - 1) * matrixEntriesPerPage + 1} to{' '}
+                  {Math.min(matrixCurrentPage * matrixEntriesPerPage, filteredLedgerRows.length)} of{' '}
+                  {filteredLedgerRows.length} entries
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={matrixCurrentPage <= 1}
+                    onClick={() => setMatrixCurrentPage((p) => Math.max(1, p - 1))}
+                    className="px-2.5 py-1 border border-slate-300 rounded bg-white hover:bg-slate-50 disabled:opacity-50 cursor-pointer text-xs"
+                  >
+                    Previous
+                  </button>
+                  {Array.from({ length: totalLedgerPages }, (_, i) => i + 1).map((pg) => (
+                    <button
+                      key={pg}
+                      type="button"
+                      onClick={() => setMatrixCurrentPage(pg)}
+                      className={`px-2.5 py-1 border rounded text-xs cursor-pointer ${
+                        pg === matrixCurrentPage
+                          ? 'bg-[#337ab7] text-white border-[#337ab7] font-bold'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {pg}
                     </button>
-                  ) : (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={handleClearAllFeeItems}
-                        className="px-2.5 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700"
-                      >
-                        Confirm
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => setConfirmClearItems(false)}
-                        className="px-2 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-600"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  )
-                )}
-                <select
-                  value={itemClassFilter}
-                  onChange={(e) => setItemClassFilter(e.target.value)}
-                  className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                >
-                  <option value="All">All Classes</option>
-                  {classNames.map((c) => (
-                    <option key={c} value={c}>{c}</option>
                   ))}
-                </select>
-                <select
-                  value={itemHeadFilter}
-                  onChange={(e) => setItemHeadFilter(e.target.value)}
-                  className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                >
-                  <option value="All">All Fee Heads</option>
-                  {feeHeads.map((h) => (
-                    <option key={h.id} value={h.id}>{h.name}</option>
-                  ))}
-                </select>
+                  <button
+                    type="button"
+                    disabled={matrixCurrentPage >= totalLedgerPages}
+                    onClick={() => setMatrixCurrentPage((p) => Math.min(totalLedgerPages, p + 1))}
+                    className="px-2.5 py-1 border border-slate-300 rounded bg-white hover:bg-slate-50 disabled:opacity-50 cursor-pointer text-xs"
+                  >
+                    Next
+                  </button>
+                </div>
               </div>
             </div>
+          </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
-                    <th className="py-2.5 px-4">Class</th>
-                    <th className="py-2.5 px-4">Fee Head</th>
-                    <th className="py-2.5 px-4">Frequency</th>
-                    <th className="py-2.5 px-4 text-right">Amount (₹)</th>
-                    <th className="py-2.5 px-4">Status</th>
-                    <th className="py-2.5 px-4 text-right">Remove</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredFeeItems.map((fi) => (
-                    <tr key={fi.id} className="border-b border-slate-100">
-                      <td className="py-2 px-4 font-semibold text-slate-900">{fi.className}</td>
-                      <td className="py-2 px-4 font-medium text-slate-800">{fi.feeHeadName}</td>
-                      <td className="py-2 px-4 text-slate-600">{fi.frequencyName}</td>
-                      <td className="py-2 px-4 text-right">
-                        <input
-                          key={`${fi.id}-${fi.amount}`}
-                          type="number"
-                          min={0}
-                          defaultValue={fi.amount}
-                          onBlur={(e) => {
-                            const val = Number(e.target.value);
-                            if (Number.isFinite(val) && val >= 0 && val !== fi.amount) {
-                              handleUpdateFeeItemAmount(fi, val);
-                            }
-                          }}
-                          className="w-24 text-right px-2 py-1 border border-slate-200 rounded font-mono text-xs"
-                        />
-                      </td>
-                      <td className="py-2 px-4">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleFeeItem(fi)}
-                          className={`text-xs font-semibold hover:underline ${
-                            fi.active ? 'text-emerald-700' : 'text-slate-400'
-                          }`}
-                        >
-                          {fi.active ? 'Active' : 'Paused'}
-                        </button>
-                      </td>
-                      <td className="py-2 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteFeeItem(fi.id)}
-                          className="p-1.5 text-slate-400 hover:text-red-600"
-                          title="Delete fee item"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                  {filteredFeeItems.length === 0 && (
-                    <tr>
-                      <td colSpan={6} className="py-8 text-center text-slate-500">
-                        No fee items match the selected filter.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+          {/* Optional Class-Wise Rate Breakdown Toggle */}
+          <div className="border border-slate-200 rounded-lg bg-slate-50 p-4">
+            <button
+              type="button"
+              onClick={() => setShowClassRatesOverride((prev) => !prev)}
+              className="flex items-center justify-between w-full text-xs font-semibold text-slate-700 hover:text-blue-700"
+            >
+              <span>Class-Wise Fee Rate Breakdown &amp; Custom Amounts ({filteredFeeItems.length} items configured)</span>
+              <span>{showClassRatesOverride ? '▲ Hide Breakdown' : '▼ View / Edit Class-Wise Amounts'}</span>
+            </button>
+
+            {showClassRatesOverride && (
+              <div className="mt-4 pt-4 border-t border-slate-200 grid grid-cols-1 lg:grid-cols-12 gap-5">
+                <form
+                  onSubmit={handleAddFeeItem}
+                  className="lg:col-span-4 bg-white border border-slate-200 rounded-lg p-4 space-y-3"
+                >
+                  <h4 className="font-bold text-xs text-slate-800">Add Class-Specific Rate</h4>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">Class *</label>
+                    <select
+                      value={itemForm.className}
+                      onChange={(e) => setItemForm({ ...itemForm, className: e.target.value })}
+                      className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                    >
+                      <option value="All">All Classes</option>
+                      {classNames.map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">Fee Item / Head *</label>
+                    <select
+                      required
+                      value={itemForm.feeHeadId}
+                      onChange={(e) => setItemForm({ ...itemForm, feeHeadId: e.target.value })}
+                      className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                    >
+                      {feeHeads.map((h) => (
+                        <option key={h.id} value={h.id}>{h.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">Fee Amount (₹) *</label>
+                    <input
+                      type="number"
+                      required
+                      min={0}
+                      placeholder="e.g. 500"
+                      value={itemForm.amount}
+                      onChange={(e) => setItemForm({ ...itemForm, amount: e.target.value })}
+                      className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded font-mono"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded"
+                  >
+                    Assign Class Fee
+                  </button>
+                </form>
+
+                <div className="lg:col-span-8 bg-white border border-slate-200 rounded-lg overflow-hidden">
+                  <div className="p-3 border-b border-slate-200 flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-700">Configured Rates</span>
+                    <select
+                      value={itemClassFilter}
+                      onChange={(e) => setItemClassFilter(e.target.value)}
+                      className="px-2 py-1 border border-slate-300 rounded bg-white text-xs"
+                    >
+                      <option value="All">All Classes</option>
+                      {classNames.map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                        <th className="py-2 px-3">Class</th>
+                        <th className="py-2 px-3">Fee Item</th>
+                        <th className="py-2 px-3">Frequency</th>
+                        <th className="py-2 px-3 text-right">Amount (₹)</th>
+                        <th className="py-2 px-3 text-right">Delete</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredFeeItems.map((fi) => (
+                        <tr key={fi.id} className="border-b border-slate-100">
+                          <td className="py-2 px-3 font-semibold text-slate-900">{fi.className}</td>
+                          <td className="py-2 px-3 font-medium text-slate-800">{fi.feeHeadName}</td>
+                          <td className="py-2 px-3 text-slate-600">{fi.frequencyName}</td>
+                          <td className="py-2 px-3 text-right font-mono">{formatINR(fi.amount)}</td>
+                          <td className="py-2 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteFeeItem(fi.id)}
+                              className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                              title="Delete"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

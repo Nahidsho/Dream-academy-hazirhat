@@ -1,19 +1,714 @@
 import {
   ACADEMIC_MONTHS_LIST,
   computeStudentFeeSummary,
+  generateId,
   rebuildExamResults,
   rebuildFeeLedgerAndDemandStatuses,
 } from './db.ts';
 import type {
+  AcademicMonth,
   DiscountRecord,
   ErpDatabase,
   FeeCollectionRecord,
   FeeDemandRecord,
   ParentRecord,
   StudentRecord,
+  SubjectRecord,
   TeacherRecord,
   UserAccount,
 } from '../src/types/erp.ts';
+
+export interface SeedDemoOptions {
+  mode?: 'all_classes' | 'single_class';
+  className?: string;
+  studentsPerClass?: number;
+  actorName?: string;
+  maxAllowedNewStudents?: number;
+}
+
+export interface SeedDemoResult {
+  seededStudentsCount: number;
+  seededClasses: string[];
+}
+
+export function seedClassWiseDemoData(
+  db: ErpDatabase,
+  options: SeedDemoOptions = {}
+): SeedDemoResult {
+  const mode = options.mode === 'single_class' ? 'single_class' : 'all_classes';
+  const perClassRequested = Math.max(1, Math.min(15, Number(options.studentsPerClass) || 3));
+  const actorName = options.actorName || db.Settings?.principalName || 'Administrator';
+  let remainingSlots = Math.max(0, options.maxAllowedNewStudents ?? 10000);
+
+  const defaultClassNames = [
+    'Nursery',
+    'LKG',
+    'UKG',
+    'Class I',
+    'Class II',
+    'Class III',
+    'Class IV',
+    'Class V',
+    'Class VI',
+    'Class VII',
+    'Class VIII',
+  ];
+
+  // 1. Ensure Teachers exist if empty
+  if (!Array.isArray(db.Teachers)) db.Teachers = [];
+  if (db.Teachers.length === 0) {
+    const baseTeachers: TeacherRecord[] = [
+      {
+        id: generateId('TCH'),
+        staffCode: 'TCH-001',
+        name: 'M. H. Choudhury',
+        designation: 'Principal & Senior Teacher',
+        qualification: 'M.Sc., B.Ed.',
+        subjectSpecialty: 'Mathematics',
+        assignedClass: 'Class VIII',
+        mobile: '9864078312',
+        email: 'principal@dreamacademyhazirhat.edu.in',
+        joiningDate: '2026-01-10',
+        basicSalary: 25000,
+        allowances: 2000,
+        bankAccount: 'SBI-38920192831',
+        status: 'Active',
+      },
+      {
+        id: generateId('TCH'),
+        staffCode: 'TCH-002',
+        name: 'Sultana Parbin',
+        designation: 'Assistant Teacher',
+        qualification: 'M.A., D.El.Ed.',
+        subjectSpecialty: 'English & Assamese',
+        assignedClass: 'Class VII',
+        mobile: '9508033106',
+        email: 'sultana@dreamacademyhazirhat.edu.in',
+        joiningDate: '2026-02-01',
+        basicSalary: 16000,
+        allowances: 1000,
+        bankAccount: 'UBI-59820192832',
+        status: 'Active',
+      },
+      {
+        id: generateId('TCH'),
+        staffCode: 'TCH-003',
+        name: 'Anisur Rahman',
+        designation: 'Primary Teacher',
+        qualification: 'B.A., D.El.Ed.',
+        subjectSpecialty: 'General Science & EVS',
+        assignedClass: 'Nursery',
+        mobile: '9706541209',
+        email: 'anisur@dreamacademyhazirhat.edu.in',
+        joiningDate: '2026-02-15',
+        basicSalary: 14500,
+        allowances: 800,
+        bankAccount: 'SBI-44109283112',
+        status: 'Active',
+      },
+    ];
+    db.Teachers.push(...baseTeachers);
+    if (!Array.isArray(db.Users)) db.Users = [];
+    for (const tch of baseTeachers) {
+      const exists = db.Users.some((u) => u.role === 'teacher' && u.entityId === tch.id);
+      if (!exists) {
+        db.Users.push({
+          id: `USR-${tch.id}`,
+          role: 'teacher',
+          username: tch.staffCode,
+          displayName: tch.name,
+          entityId: tch.id,
+          mobile: tch.mobile,
+          passwordHash: '',
+          passwordSalt: '',
+          active: true,
+        });
+      }
+    }
+  }
+
+  // 2. Ensure Classes, Sections, and Subjects exist when empty
+  if (!Array.isArray(db.Classes)) db.Classes = [];
+  if (!Array.isArray(db.Sections)) db.Sections = [];
+  if (!Array.isArray(db.Subjects)) db.Subjects = [];
+
+  if (db.Classes.length === 0) {
+    defaultClassNames.forEach((clsName, idx) => {
+      const matchedTeacher =
+        db.Teachers.find((t) => t.assignedClass === clsName) || db.Teachers[idx % Math.max(1, db.Teachers.length)];
+      db.Classes.push({
+        id: generateId('CLS'),
+        name: clsName,
+        order: idx + 1,
+        classTeacherId: matchedTeacher?.id || '',
+        monthlyCapacity: 40,
+      });
+    });
+  }
+
+  const orderedClasses = [...db.Classes].sort((a, b) => a.order - b.order).map((c) => c.name);
+  const targetClasses =
+    mode === 'single_class' && options.className && options.className.trim()
+      ? [options.className.trim()]
+      : orderedClasses;
+
+  if (db.Sections.length === 0) {
+    orderedClasses.forEach((clsName, idx) => {
+      db.Sections.push({
+        id: generateId('SEC'),
+        className: clsName,
+        name: 'A',
+      });
+      if (idx >= 3) {
+        db.Sections.push({
+          id: generateId('SEC'),
+          className: clsName,
+          name: 'B',
+        });
+      }
+    });
+  }
+
+  if (db.Subjects.length === 0) {
+    const coreSubjects: { name: string; code: string; minIdx: number }[] = [
+      { name: 'English', code: 'ENG', minIdx: 0 },
+      { name: 'Mathematics', code: 'MATH', minIdx: 0 },
+      { name: 'Assamese', code: 'ASM', minIdx: 0 },
+      { name: 'General Science / EVS', code: 'SCI', minIdx: 2 },
+      { name: 'Social Studies', code: 'SST', minIdx: 4 },
+    ];
+    orderedClasses.forEach((clsName, idx) => {
+      coreSubjects.forEach((subj) => {
+        if (idx >= subj.minIdx) {
+          db.Subjects.push({
+            id: generateId('SUB'),
+            className: clsName,
+            name: subj.name,
+            code: `${subj.code}-${idx + 1}`,
+            maxMarks: 100,
+            passMarks: 35,
+          });
+        }
+      });
+    });
+  }
+
+  const boyNames = [
+    ['NURSHAHID ISLAM', 'ROFIKUL ISLAM', 'AMINA BEGUM'],
+    ['MIZANUR ALOM', 'JOYNAL ABEDIN', 'RAHIMA KHATUN'],
+    ['MD EMRAN HUSSAIN', 'TALEB ALI', 'JAHANARA BEGUM'],
+    ['RAFIQUL HOQUE', 'ABDUL KADER', 'HALIMA BEGUM'],
+    ['ARIFUL ISLAM', 'MOZAMMEL HOQUE', 'SAHIDA KHATUN'],
+    ['TANVIR AHMED', 'ZAKIR HUSSAIN', 'NAZMA BEGUM'],
+    ['SAHIDUL ISLAM', 'HASEN ALI', 'MOMOTAJ BEGUM'],
+    ['RIYAZ UDDIN', 'SHAH ALOM', 'FARIDA KHATUN'],
+    ['TOUFIK AHMED', 'ISMAIL HOQUE', 'RUKSANA BEGUM'],
+    ['FARHAN ALI', 'KAMRUL ISLAM', 'HASINA BEGUM'],
+  ] as const;
+
+  const girlNames = [
+    ['SHEIKH JENIFA WAHIDA', 'IRSHAD HUSSAIN SHEIKH', 'NASIMA BEGUM'],
+    ['TASLIMA KHATUN', 'NURUL ISLAM', 'ROKEYA BEGUM'],
+    ['NAFISA BEGUM', 'SAFIQUL ALOM', 'ANOWARA KHATUN'],
+    ['SUMIYA AKHTAR', 'ASHRAFUL HOQUE', 'REHANA BEGUM'],
+    ['AYESHA SIDDIKA', 'MIZANUR RAHMAN', 'SALMA KHATUN'],
+    ['TANIA PARVIN', 'FIROZ AHMED', 'SHAMIMA BEGUM'],
+    ['FARZANA YESMIN', 'MAJIBUR RAHMAN', 'ASMA KHATUN'],
+    ['SABINA YASMIN', 'KHALILUR RAHMAN', 'MONOWARA BEGUM'],
+  ] as const;
+
+  const localities = [
+    'Khopati Part-II, Hazirhat',
+    'Hazirhat South',
+    'Khopati Part-I',
+    'Mankachar Road, Hazirhat',
+    'Fulerchar Bazar',
+    'Sukhchar Chariali',
+  ];
+
+  let maxAdmNum = db.Students.reduce((max, s) => {
+    const n = Number(String(s.admissionNo || '').replace(/\D/g, ''));
+    return Number.isFinite(n) && n > max ? n : max;
+  }, 0);
+
+  let maxReceiptNum = db.FeeCollection.reduce((max, c) => {
+    const m = /(\d+)$/.exec(c.receiptNo);
+    const n = m ? Number(m[1]) : 1000;
+    return n > max ? n : max;
+  }, 1000);
+
+  const todayStr = new Date().toISOString().slice(0, 10);
+  let seededStudentsCount = 0;
+  const seededClasses: string[] = [];
+  let nameCounter = db.Students.length;
+
+  const defaultTuitionForClass = (clsName: string, clsIndex: number): number => {
+    const lower = clsName.toLowerCase();
+    if (/nursery|lkg|ukg|kg|prep/.test(lower)) return 400;
+    if (/class i$|class ii$|class 1$|class 2$/.test(lower)) return 450;
+    if (/class iii|class iv|class v|class 3|class 4|class 5/.test(lower)) return 500;
+    if (/class vi|class vii|class 6|class 7/.test(lower)) return 550;
+    if (/class viii|class ix|class x|class 8|class 9|class 10/.test(lower)) return 600;
+    return 400 + Math.min(4, Math.floor(clsIndex / 2)) * 50;
+  };
+
+  const newlySeededStudents: { student: StudentRecord; tuitionFee: number }[] = [];
+
+  for (const clsName of targetClasses) {
+    if (remainingSlots <= 0) break;
+    const clsIdx = Math.max(0, orderedClasses.indexOf(clsName));
+    const countForClass = Math.min(perClassRequested, remainingSlots);
+    if (countForClass <= 0) break;
+
+    let fsRow = db.FeeStructure.find((f) => f.className === clsName);
+    if (!fsRow) {
+      fsRow = {
+        id: generateId('FS'),
+        className: clsName,
+        tuitionFee: defaultTuitionForClass(clsName, clsIdx),
+        admissionFee: 500,
+        examFee: 200,
+        computerLibraryFee: 0,
+        otherCharges: 0,
+      };
+      db.FeeStructure.push(fsRow);
+    } else if (fsRow.tuitionFee <= 0) {
+      fsRow.tuitionFee = defaultTuitionForClass(clsName, clsIdx);
+      if (fsRow.examFee <= 0) fsRow.examFee = 200;
+    }
+
+    const classSections = (db.Sections || []).filter((sec) => sec.className === clsName).map((sec) => sec.name);
+    const secPool = classSections.length > 0 ? classSections : ['A'];
+    const currentMaxRoll = db.Students.filter((s) => s.className === clsName).reduce(
+      (m, s) => Math.max(m, s.rollNo || 0),
+      0
+    );
+
+    const birthYear = Math.min(2023, Math.max(2011, 2022 - clsIdx));
+    let firstStudentInClass: StudentRecord | null = null;
+
+    for (let i = 0; i < countForClass; i++) {
+      maxAdmNum += 1;
+      nameCounter += 1;
+      const isFemale = i % 2 === 1;
+      const tuple = isFemale
+        ? girlNames[(nameCounter + i) % girlNames.length]
+        : boyNames[(nameCounter + i) % boyNames.length];
+
+      const section = secPool[i % secPool.length];
+      const rollNo = currentMaxRoll + i + 1;
+      const stuId = generateId('STU');
+      const parId = generateId('PAR');
+      const mobileSuffix = String(100000 + ((maxAdmNum * 7919) % 899999)).padStart(6, '0');
+      const mobile = `9864${mobileSuffix}`;
+      const prevDue = i === 0 ? 300 : i === 2 ? 500 : 0;
+
+      const studentObj: StudentRecord = {
+        id: stuId,
+        admissionNo: String(maxAdmNum),
+        name: tuple[0],
+        dob: `${birthYear}-${String(((i * 3) % 9) + 1).padStart(2, '0')}-${String(10 + ((i * 5) % 15)).padStart(2, '0')}`,
+        gender: isFemale ? 'Female' : 'Male',
+        fatherName: tuple[1],
+        motherName: tuple[2],
+        mobile,
+        address: localities[(clsIdx + i) % localities.length],
+        className: clsName,
+        section,
+        rollNo,
+        admissionDate: '2026-04-02',
+        previousSchool: clsIdx <= 2 ? 'Anganwadi / Home' : 'Hazirhat Primary School',
+        aadhaarNo: `987654${String(100000 + maxAdmNum).slice(-6)}`,
+        penNo: `PEN261828${String(maxAdmNum).padStart(4, '0')}`,
+        photoUrl: isFemale
+          ? '/src/assets/images/student_avatar_girl_1796222289089.jpg'
+          : '/src/assets/images/student_avatar_boy_1796222287624.jpg',
+        documents: ['Birth Certificate', 'Aadhaar Card'],
+        previousDue: prevDue,
+        customMonthlyFee: null,
+        isRte: false,
+        status: 'Active',
+        parentId: parId,
+      };
+
+      db.Students.push(studentObj);
+      db.Parents.push({
+        id: parId,
+        fatherName: tuple[1],
+        motherName: tuple[2],
+        mobile,
+        address: studentObj.address,
+        studentIds: [stuId],
+      });
+
+      if (!Array.isArray(db.Users)) db.Users = [];
+      db.Users.push({
+        id: `USR-${stuId}`,
+        role: 'student',
+        username: studentObj.admissionNo,
+        displayName: studentObj.name,
+        entityId: stuId,
+        mobile: studentObj.mobile,
+        passwordHash: '',
+        passwordSalt: '',
+        active: true,
+      });
+      db.Users.push({
+        id: `USR-${parId}`,
+        role: 'parent',
+        username: studentObj.mobile,
+        displayName: `${tuple[1]} (Parent)`,
+        entityId: parId,
+        mobile: studentObj.mobile,
+        passwordHash: '',
+        passwordSalt: '',
+        active: true,
+      });
+
+      // Generate 9 months of FeeDemands (April 2026 – December 2026)
+      ACADEMIC_MONTHS_LIST.slice(0, 9).forEach((m, mIdx) => {
+        const examExtra = (mIdx === 3 || mIdx === 6) && fsRow!.examFee > 0 ? fsRow!.examFee : 0;
+        db.FeeDemand.push({
+          id: generateId('DEM'),
+          studentId: stuId,
+          admissionNo: studentObj.admissionNo,
+          studentName: studentObj.name,
+          className: studentObj.className,
+          section: studentObj.section,
+          month: m,
+          previousDue: mIdx === 0 ? prevDue : 0,
+          currentFee: fsRow!.tuitionFee,
+          otherCharges: examExtra,
+          totalDemand: fsRow!.tuitionFee + examExtra,
+          status: 'Unpaid',
+          generatedAt: '2026-04-01T00:00:00.000Z',
+        });
+      });
+
+      // Mark sample attendance entry for today
+      db.StudentAttendance.push({
+        id: generateId('ATT'),
+        date: todayStr,
+        className: clsName,
+        section,
+        studentId: stuId,
+        studentName: studentObj.name,
+        status: i % 5 === 4 ? 'Absent' : 'Present',
+        markedBy: actorName,
+      });
+
+      if (!firstStudentInClass) firstStudentInClass = studentObj;
+      newlySeededStudents.push({ student: studentObj, tuitionFee: fsRow.tuitionFee });
+      seededStudentsCount += 1;
+      remainingSlots -= 1;
+    }
+
+    // Issue 1 sample FeeCollection receipt for the first newly seeded student in this class
+    if (firstStudentInClass) {
+      maxReceiptNum = Math.max(1001, maxReceiptNum + 1);
+      const monthlyTotal = fsRow.tuitionFee * 3;
+      const paidTotal = firstStudentInClass.previousDue + monthlyTotal;
+      db.FeeCollection.push({
+        id: generateId('COL'),
+        receiptNo: String(maxReceiptNum),
+        idempotencyKey: generateId('TXN'),
+        studentId: firstStudentInClass.id,
+        admissionNo: firstStudentInClass.admissionNo,
+        studentName: firstStudentInClass.name,
+        className: clsName,
+        month: 'Apr 2026, May 2026, Jun 2026',
+        monthCountLabel: 'Apr May Jun ( 3 Months)',
+        particulars: [
+          ...(firstStudentInClass.previousDue > 0
+            ? [{ label: 'Old Balance', amount: firstStudentInClass.previousDue }]
+            : []),
+          { label: 'Monthly Fee', amount: monthlyTotal },
+        ],
+        totalFeeSnapshot: paidTotal,
+        discountSnapshot: 0,
+        balanceSnapshot: 0,
+        amountPaid: paidTotal,
+        paymentMode: 'Cash',
+        paymentDate: '2026-06-10',
+        receivedBy: actorName,
+        remarks: `Class-wise demo receipt (${clsName})`,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    seededClasses.push(clsName);
+  }
+
+  // 3. Seed sample Fixed & Percentage Monthly Fee Discounts if none exist
+  if (!Array.isArray(db.Discounts)) db.Discounts = [];
+  if (db.Discounts.length === 0 && newlySeededStudents.length >= 2) {
+    const s1 = newlySeededStudents[1];
+    db.Discounts.push({
+      id: generateId('DSC'),
+      studentId: s1.student.id,
+      studentName: s1.student.name,
+      className: s1.student.className,
+      month: 'Annual',
+      concessionType: 'Sibling Scholarship (25% / mo)',
+      discountMode: 'percentage',
+      discountValue: 25,
+      perMonthAmount: Math.round((s1.tuitionFee * 25) / 100),
+      amount: Math.round((s1.tuitionFee * 25) / 100) * 9,
+      approvedBy: actorName,
+      status: 'Approved',
+      createdAt: new Date().toISOString(),
+    });
+
+    if (newlySeededStudents.length >= 3) {
+      const s2 = newlySeededStudents[2];
+      const fixedPerMonth = Math.min(150, s2.tuitionFee);
+      db.Discounts.push({
+        id: generateId('DSC'),
+        studentId: s2.student.id,
+        studentName: s2.student.name,
+        className: s2.student.className,
+        month: 'Annual',
+        concessionType: `Merit Fixed Concession (₹${fixedPerMonth}/mo)`,
+        discountMode: 'fixed',
+        discountValue: fixedPerMonth,
+        perMonthAmount: fixedPerMonth,
+        amount: fixedPerMonth * 9,
+        approvedBy: actorName,
+        status: 'Approved',
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    if (newlySeededStudents.length >= 4) {
+      const s3 = newlySeededStudents[3];
+      const targetMonth: AcademicMonth = 'July 2026';
+      db.Discounts.push({
+        id: generateId('DSC'),
+        studentId: s3.student.id,
+        studentName: s3.student.name,
+        className: s3.student.className,
+        month: targetMonth,
+        concessionType: 'Single Month Fee Waiver (50%)',
+        discountMode: 'percentage',
+        discountValue: 50,
+        amount: Math.round((s3.tuitionFee * 50) / 100),
+        approvedBy: actorName,
+        status: 'Approved',
+        createdAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  // 4. Seed sample Notices, Enquiries, Income, Expenses, Salary, and Examination if empty
+  if (!Array.isArray(db.Notices)) db.Notices = [];
+  if (db.Notices.length === 0) {
+    db.Notices.push(
+      {
+        id: generateId('NTC'),
+        title: 'Academic Session 2026–2027 Fee Schedule & Concession Window',
+        body: 'Parents are requested to clear monthly tuition fees by the 10th of each month. Merit and sibling fee concessions (fixed or percentage) can be availed at the school office.',
+        audience: 'All',
+        priority: 'Important',
+        date: todayStr,
+        publishedBy: actorName,
+      },
+      {
+        id: generateId('NTC'),
+        title: 'First Unit Assessment Schedule Published',
+        body: 'First Unit Test for Classes I to VIII starts next month. Students should collect their admit cards after clearing pending dues.',
+        audience: 'Parents',
+        priority: 'Normal',
+        date: todayStr,
+        publishedBy: actorName,
+      }
+    );
+  }
+
+  if (!Array.isArray(db.AdmissionEnquiries)) db.AdmissionEnquiries = [];
+  if (db.AdmissionEnquiries.length === 0) {
+    db.AdmissionEnquiries.push(
+      {
+        id: generateId('ENQ'),
+        enquiryNo: 'ENQ-101',
+        studentName: 'ARMAN ALI',
+        fatherName: 'SAJID ALI',
+        className: orderedClasses[3] || 'Class I',
+        mobile: '9864112233',
+        address: 'Hazirhat South',
+        previousSchool: 'Little Star Kindergarten',
+        notes: 'Demo enquiry — can be cleared anytime',
+        status: 'Pending',
+        paymentStatus: 'Free',
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: generateId('ENQ'),
+        enquiryNo: 'ENQ-102',
+        studentName: 'MEHZABIN KHATUN',
+        fatherName: 'RAFIQUL HOQUE',
+        className: orderedClasses[0] || 'Nursery',
+        mobile: '9864223344',
+        address: 'Khopati Part-II',
+        previousSchool: 'Home',
+        notes: 'Demo enquiry — parent contacted',
+        status: 'Contacted',
+        paymentStatus: 'Free',
+        createdAt: new Date().toISOString(),
+      }
+    );
+  }
+
+  if (!Array.isArray(db.Income)) db.Income = [];
+  if (db.Income.length === 0) {
+    db.Income.push({
+      id: generateId('INC'),
+      referenceNo: 'INC-1001',
+      date: todayStr,
+      source: 'Uniform & Books Counter',
+      description: 'Demo sample miscellaneous school counter income',
+      amount: 4500,
+    });
+  }
+
+  if (!Array.isArray(db.Expenses)) db.Expenses = [];
+  if (db.Expenses.length === 0) {
+    db.Expenses.push(
+      {
+        id: generateId('EXP'),
+        voucherNo: 'VCH-1001',
+        date: todayStr,
+        category: 'Stationery & Printing',
+        description: 'Demo chalk, register books & exam sheet printing',
+        amount: 2200,
+        paidTo: 'Hazirhat Book Depot',
+        paymentMode: 'Cash',
+      },
+      {
+        id: generateId('EXP'),
+        voucherNo: 'VCH-1002',
+        date: todayStr,
+        category: 'Electricity & Utilities',
+        description: 'Demo monthly campus electricity bill',
+        amount: 1850,
+        paidTo: 'APDCL Hazirhat',
+        paymentMode: 'UPI',
+      }
+    );
+  }
+
+  if (!Array.isArray(db.Salary)) db.Salary = [];
+  if (db.Salary.length === 0 && db.Teachers.length > 0) {
+    const t = db.Teachers[0];
+    const net = t.basicSalary + t.allowances;
+    db.Salary.push({
+      id: generateId('SAL'),
+      receiptNo: 'SAL-1001',
+      month: 'May 2026',
+      teacherId: t.id,
+      teacherName: t.name,
+      designation: t.designation,
+      basicSalary: t.basicSalary,
+      allowances: t.allowances,
+      deductions: 0,
+      netPayable: net,
+      paidAmount: net,
+      paidDate: '2026-06-02',
+      paymentMode: 'Bank Transfer',
+      status: 'Paid',
+    });
+  }
+
+  if (!Array.isArray(db.Examinations)) db.Examinations = [];
+  if (db.Examinations.length === 0) {
+    const examId = generateId('EXM');
+    db.Examinations.push({
+      id: examId,
+      name: 'First Unit Test 2026',
+      session: db.Settings?.session || '2026–2027',
+      startDate: '2026-07-15',
+      endDate: '2026-07-22',
+      status: 'Published',
+    });
+
+    const sampleStudents = newlySeededStudents.slice(0, 6);
+    sampleStudents.forEach(({ student }, sIdx) => {
+      const clsSubjects: SubjectRecord[] = db.Subjects.filter((s) => s.className === student.className).slice(0, 3);
+      clsSubjects.forEach((subj, subjIdx) => {
+        db.Marks.push({
+          id: generateId('MRK'),
+          examId,
+          studentId: student.id,
+          className: student.className,
+          subjectId: subj.id,
+          subjectName: subj.name,
+          marksObtained: Math.min(subj.maxMarks, 68 + ((sIdx * 7 + subjIdx * 5) % 28)),
+          maxMarks: subj.maxMarks,
+          isAbsent: false,
+        });
+      });
+    });
+  }
+
+  const examSchedules = (db.ExamSchedules = Array.isArray(db.ExamSchedules) ? db.ExamSchedules : []);
+  if (examSchedules.length === 0 && db.Examinations.length > 0) {
+    const primaryExam = db.Examinations[0];
+    const routineDates: { date: string; dateLabel: string; slotByOrder: (idx: number) => { firstMeeting: string; secondMeeting: string } }[] = [
+      {
+        date: '2026-07-15',
+        dateLabel: '15 Jul 2026',
+        slotByOrder: (idx) => ({
+          firstMeeting: 'English',
+          secondMeeting: idx >= 3 ? 'Drawing / Reading' : 'Oral Rhymes',
+        }),
+      },
+      {
+        date: '2026-07-17',
+        dateLabel: '17 Jul 2026',
+        slotByOrder: (idx) => ({
+          firstMeeting: 'Mathematics',
+          secondMeeting: idx >= 4 ? 'General Knowledge' : '---',
+        }),
+      },
+      {
+        date: '2026-07-19',
+        dateLabel: '19 Jul 2026',
+        slotByOrder: () => ({
+          firstMeeting: 'Assamese',
+          secondMeeting: '---',
+        }),
+      },
+      {
+        date: '2026-07-21',
+        dateLabel: '21 Jul 2026',
+        slotByOrder: (idx) => ({
+          firstMeeting: idx >= 2 ? 'General Science / EVS' : 'Oral & Writing Practice',
+          secondMeeting: idx >= 4 ? 'Social Studies' : '---',
+        }),
+      },
+    ];
+
+    routineDates.forEach((rd) => {
+      const classesMap: Record<string, { firstMeeting: string; secondMeeting: string }> = {};
+      orderedClasses.forEach((clsName, idx) => {
+        classesMap[clsName] = rd.slotByOrder(idx);
+      });
+      examSchedules.push({
+        id: generateId('EXS'),
+        examId: primaryExam.id,
+        examName: primaryExam.name,
+        date: rd.date,
+        dateLabel: rd.dateLabel,
+        classes: classesMap,
+      });
+    });
+  }
+
+  if (db.Settings) {
+    db.Settings.demoDataActive = true;
+  }
+
+  return { seededStudentsCount, seededClasses };
+}
 
 export function seedClassEightDemoData(db: ErpDatabase): void {
   // Clear any existing students, parents, teachers, and demands to ensure clean consistency

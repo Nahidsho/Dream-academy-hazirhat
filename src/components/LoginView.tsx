@@ -1276,6 +1276,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       variant="login"
                       schoolName={status.schoolName || 'Dream Academy'}
                     />
+                    <div className="mt-3 text-center text-[11px] text-slate-400 font-mono">
+                      ERP Version 1.0 · Academic Session {status.session || '2026–2027'}
+                    </div>
                   </div>
                 </div>
               )}
